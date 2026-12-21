@@ -1,6 +1,7 @@
 use crate::config::BasaltConfig;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -10,7 +11,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+// hides the console popup on Windows; no-op elsewhere so the app builds everywhere
+#[cfg(windows)]
+fn hide_window(cmd: &mut Command) {
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+#[cfg(not(windows))]
+fn hide_window(_cmd: &mut Command) {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerState {
@@ -117,13 +124,14 @@ impl ProcessManager {
                     is_err: false,
                     text: "[Basalt Studio] Syncing Python environment (uv sync)...".into(),
                 });
-                let uv_res = Command::new("uv")
+                let mut uv_cmd = Command::new("uv");
+                uv_cmd
                     .arg("sync")
                     .current_dir(&work_dir)
                     .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .spawn();
+                    .stderr(Stdio::piped());
+                hide_window(&mut uv_cmd);
+                let uv_res = uv_cmd.spawn();
 
                 match uv_res {
                     Ok(mut uv_child) => {
@@ -175,13 +183,14 @@ impl ProcessManager {
                 text: format!("[Basalt Studio] Starting Basalt server on port {}...", port),
             });
 
-            let spawn_res = Command::new(&basalt_exe)
+            let mut basalt_cmd = Command::new(&basalt_exe);
+            basalt_cmd
                 .args(&args)
                 .current_dir(&work_dir)
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
+                .stderr(Stdio::piped());
+            hide_window(&mut basalt_cmd);
+            let spawn_res = basalt_cmd.spawn();
 
             let mut proc_child = match spawn_res {
                 Ok(c) => c,
@@ -213,7 +222,7 @@ impl ProcessManager {
             let tx_health = tx.clone();
             thread::spawn(move || {
                 while !stop_health.load(Ordering::SeqCst) {
-                    if let Some(body) = probe_health(port) {
+                    if let Some(body) = http_get(port, "/health", "") {
                         let loaded = body.contains("\"loaded\": true")
                             || body.contains("\"loaded\":true");
                         let _ = tx_health.send(LogEvent::Health { loaded, raw: body });
@@ -354,32 +363,47 @@ fn spawn_line_reader<R: Read + Send + 'static>(reader: R, tx: Sender<LogEvent>, 
     });
 }
 
+#[cfg(windows)]
 fn kill_pid_tree(pid: u32) {
     let _ = Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .creation_flags(CREATE_NO_WINDOW)
+        .creation_flags(0x0800_0000)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
 }
 
-fn probe_health(port: u16) -> Option<String> {
+// shortcut: SIGTERM to the direct child only; Windows taskkill takes the whole tree
+#[cfg(not(windows))]
+fn kill_pid_tree(pid: u32) {
+    let _ = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn http_get(port: u16, path: &str, api_key: &str) -> Option<String> {
     let addr = format!("127.0.0.1:{}", port).to_socket_addrs().ok()?.next()?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(450)).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(450)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(450)));
-    let req = format!(
-        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
-        port
+    let mut req = format!(
+        "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n",
+        path, port
     );
+    if !api_key.is_empty() {
+        req.push_str(&format!("Authorization: Bearer ***\r\n"));
+    }
+    req.push_str("\r\n");
     stream.write_all(req.as_bytes()).ok()?;
     let mut buf = String::new();
     stream.read_to_string(&mut buf).ok()?;
-    if let Some(pos) = buf.find("\r\n\r\n") {
-        let body = buf[pos + 4..].trim().to_string();
-        if !body.is_empty() {
-            return Some(body);
-        }
+    let pos = buf.find("\r\n\r\n")?;
+    let body = buf[pos + 4..].trim().to_string();
+    if body.is_empty() {
+        None
+    } else {
+        Some(body)
     }
-    None
 }

@@ -5,27 +5,16 @@
 <h1 align="center">Basalt Studio</h1>
 
 <p align="center">
-  A lightweight, native Rust desktop UI for configuring and launching the <a href="https://github.com/jesdga95/basalt">Basalt</a> LLM inference server on Windows.
+  A lightweight, native Rust desktop UI for configuring and launching the <a href="https://github.com/jesdga95/basalt">Basalt</a> LLM inference server on Windows and macOS.
 </p>
 
 ## Features
 
-- **Native & ultra-lightweight:** Built with Rust + `eframe`/`egui` (no Electron, no WebView2). Compiles to a single ~3.5 MB executable with low RAM usage.
-- **LM Studio–inspired dark UI:** Clean sidebar navigation, live status pills, quick metric cards, and a live command-line preview bar.
-- **Full engine & server configuration:**
-  - **Dashboard:** Basalt folder & `.basalt` model picker, optional `uv sync` toggle, preflight checks, OpenAI base URL copy, `/health` status.
-  - **Models:** Scan a models folder recursively for `.basalt` packs and set custom API aliases.
-  - **Context & KV Cache:** Quick presets (`8K` to `1M`), `--max-context`, `--kv` (`int8`, `fp16`, `nvfp4`, `k8v4`, `k8v5`, `fp8`, `f32`), `--kv-resident`, `--kv-pool`, `--max-running`, RoPE/YaRN scaling.
-  - **Drafting & Prefill:** `--spec`, `--drafter`, `--suffix-draft`, MTP options, `--relaxed-drafting`, lossy routing, `--prefill`.
-  - **Memory & Experts:** `--vram-reserve-mib`, `--ram-reserve-mib`, `--expert-cache`, `--resident-experts`, `--mmap-experts`, `--ple-io`, prompt & conversation caching.
-  - **Server & API:** `--host`, `--port`, `--api-key` / `--api-key-file`, dedicated Web UI port, allowed hosts, CORS, grammar/GBNF, script filter, Vision settings.
-  - **Sampling & Thinking:** Default sampling parameters, reasoning effort, thinking temperature/budget/loop detection, answer room.
-  - **GPUs & Advanced:** `--gpu`, `--gpu-mode`, `--gpu-share`, `--peer-reserve-mib`, plus an **Extra CLI Flags** box for any additional flags.
-  - **Console Logs:** Live stdout/stderr streaming, keyword filtering, auto-scroll, copy/clear.
-  - **Presets & Export:** Save/load named presets (stored locally in `basalt_studio_config.json`), export `.bat` launch scripts or `basalt_config.json` (v2).
-- **Clean process management:** Launches `basalt.exe` without a popup console window and cleanly terminates the entire process tree on stop or exit.
+A lightweight, native desktop app with an LM Studio–inspired interface — easy to use and easy to configure. Pick your Basalt folder and model, tweak any server setting from the sidebar tabs, and start or stop the server with one click.
 
-## Building from Source (Windows)
+## Building from Source
+
+### Windows
 
 Requirements:
 - [Rust](https://rustup.rs/) (`x86_64-pc-windows-msvc`)
@@ -37,12 +26,31 @@ cargo build --release
 
 The standalone binary is generated at `target\release\basalt-studio.exe`.
 
+### macOS (Apple Silicon or Intel)
+
+Requirements:
+- [Rust](https://rustup.rs/) — install with:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+Build and run:
+
+```bash
+cargo build --release
+./target/release/basalt-studio
+```
+
+Binaries you build yourself carry no quarantine attribute, so Gatekeeper runs them without extra steps. On macOS the app looks for the engine at `bin/basalt` (Basalt's CMake release layout) instead of `bin\basalt.exe`.
+
 ## Usage
 
 1. Launch `basalt-studio.exe`.
 2. On the **Dashboard** tab, browse to your Basalt directory (containing `bin\basalt.exe`) and select your `.basalt` model file.
 3. Adjust context size, KV format, server host/port, API key, or any other option.
 4. Click **START SERVER**. OpenAI-compatible endpoints are served at `http://<host>:<port>/v1`.
+5. For image input, set **Server & API → Vision** mode (`dynamic` for in-engine encoding, `cpu` or a GPU number for a sidecar) and allow your image sources (`--image-url-host` / `--image-dir`).
 
 All settings are saved locally in `basalt_studio_config.json` next to `basalt-studio.exe` (ignored by git).
 

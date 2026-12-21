@@ -330,7 +330,7 @@ impl BasaltStudioApp {
 
         Self::card(ui, "Paths & Startup", Some("Configure your Basalt directory and model file"), |ui| {
             let mut changed = false;
-            Self::kv_row(ui, "Basalt Directory", "Folder containing bin\\basalt.exe", |ui| {
+            Self::kv_row(ui, "Basalt Directory", "Folder containing bin/basalt (bin\\basalt.exe on Windows)", |ui| {
                 changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.basalt_dir).desired_width(420.0)).changed();
                 if ui.button("Browse...").clicked() {
                     if let Some(folder) = rfd::FileDialog::new().pick_folder() {
@@ -358,12 +358,24 @@ impl BasaltStudioApp {
 
         let exe_ok = self.store.active_config.basalt_exe_path().exists();
         let model_ok = Path::new(self.store.active_config.model_path.trim()).exists();
+        let exe_name = self
+            .store
+            .active_config
+            .basalt_exe_path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("basalt")
+            .to_string();
         Self::card(ui, "Preflight Check & Endpoint", None, |ui| {
             ui.horizontal(|ui| {
-                let (c1, t1) = if exe_ok { (theme::GREEN, "OK  basalt.exe found") } else { (theme::RED, "MISSING  basalt.exe") };
+                let (c1, t1) = if exe_ok {
+                    (theme::GREEN, format!("OK  {} found", exe_name))
+                } else {
+                    (theme::RED, format!("MISSING  {}", exe_name))
+                };
                 let (c2, t2) = if model_ok { (theme::GREEN, "OK  .basalt model found") } else { (theme::RED, "MISSING  .basalt model") };
-                badge(ui, t1, c1.gamma_multiply(0.15), c1);
-                badge(ui, t2, c2.gamma_multiply(0.15), c2);
+                badge(ui, &t1, c1.gamma_multiply(0.15), c1);
+                badge(ui, &t2, c2.gamma_multiply(0.15), c2);
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -770,8 +782,8 @@ impl BasaltStudioApp {
             });
         });
 
-        Self::card(ui, "Vision (Images & Video)", None, |ui| {
-            Self::kv_row(ui, "Mode (--vision)", "off, dynamic, cpu, or GPU index", |ui| {
+        Self::card(ui, "Vision (Images & Video)", Some("Image & video input — needs a model with a vision projector"), |ui| {
+            Self::kv_row(ui, "Mode (--vision)", "off, dynamic (in-engine), cpu, or a GPU number (sidecar)", |ui| {
                 egui::ComboBox::from_id_salt("vision")
                     .selected_text(&self.store.active_config.vision)
                     .show_ui(ui, |ui| {
@@ -781,8 +793,17 @@ impl BasaltStudioApp {
                     });
                 changed |= ui.checkbox(&mut self.store.active_config.media_cache, "media-cache").changed();
             });
+            Self::kv_row(ui, "Vision Exe (--vision-exe)", "Custom basalt-vision path for a cpu/GPU sidecar", |ui| {
+                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.vision_exe).desired_width(280.0)).changed();
+            });
             Self::kv_row(ui, "Video Max Tokens", "64..262144 (default 8192)", |ui| {
                 changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.video_max_tokens).desired_width(120.0)).changed();
+            });
+            Self::kv_row(ui, "Image URL Hosts (--image-url-host)", "CSV, e.g. images.example.com — hosts allowed to fetch images from", |ui| {
+                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.image_url_hosts).desired_width(280.0)).changed();
+            });
+            Self::kv_row(ui, "Image Folders (--image-dir)", "CSV local folders allowed as image input", |ui| {
+                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.image_dirs).desired_width(280.0)).changed();
             });
         });
 
@@ -1083,7 +1104,7 @@ fn stat_card(ui: &mut egui::Ui, title: &str, value: &str, sub: &str) {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(title).size(10.0).strong().color(theme::TEXT_MUTED));
             ui.add_space(2.0);
-            ui.label(RichText::new(value).size(18.0).strong().color(theme::TEXT_PRIMARY));
+            ui.label(RichText::new(value).size(18.0).strong().monospace().color(theme::TEXT_PRIMARY));
             ui.label(RichText::new(sub).size(11.0).color(theme::TEXT_SECONDARY));
         });
 }

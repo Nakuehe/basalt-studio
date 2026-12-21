@@ -253,7 +253,9 @@ impl BasaltConfig {
     }
 
     pub fn basalt_exe_path(&self) -> PathBuf {
-        Path::new(self.basalt_dir.trim()).join("bin").join("basalt.exe")
+        // the engine binary is basalt.exe on Windows, basalt elsewhere (CMake release layout: bin/)
+        let name = if cfg!(windows) { "basalt.exe" } else { "basalt" };
+        Path::new(self.basalt_dir.trim()).join("bin").join(name)
     }
 
     pub fn model_filename(&self) -> String {

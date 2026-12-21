@@ -8,3 +8,4 @@ basalt_studio_config.json
 .idea/
 Thumbs.db
 desktop.ini
+.DS_Store
