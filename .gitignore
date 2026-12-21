@@ -1,0 +1,10 @@
+/target/
+/dist/
+*.log
+*.bak
+basalt_studio_config.json
+.env
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
