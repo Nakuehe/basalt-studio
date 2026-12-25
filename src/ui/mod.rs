@@ -1,7 +1,6 @@
 pub(crate) mod chat_view;
 pub(crate) mod dashboard;
 pub(crate) mod engine_settings;
-pub(crate) mod gate;
 pub(crate) mod logs_view;
 pub(crate) mod models;
 pub(crate) mod profiles_view;

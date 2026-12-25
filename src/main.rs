@@ -315,15 +315,6 @@ impl eframe::App for BasaltStudioApp {
             }
         }
 
-        // ---- first-run gate vs. main shell --------------------------------------------
-        let first_run = self.store.active_config.basalt_dir.trim().is_empty();
-        if first_run {
-            egui::CentralPanel::default()
-                .frame(Frame::none())
-                .show(ctx, |ui| {
-                    self.ui_first_run(ui);
-                });
-        } else {
         // ---- header -------------------------------------------------------------
         egui::TopBottomPanel::top("header")
             .frame(
@@ -582,7 +573,6 @@ impl eframe::App for BasaltStudioApp {
                 }
                 }
             });
-        }
 
         // ---- modal --------------------------------------------------------------------
         if let Some(action) = self.modal.clone() {
