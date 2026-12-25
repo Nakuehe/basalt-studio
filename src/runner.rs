@@ -1,6 +1,15 @@
+//! Cross-platform Basalt engine process manager.
+//!
+//! Windows: basalt.exe with an optional hidden `uv sync` bootstrap.
+//! macOS/Linux: bin/basalt from the CMake release layout.
+//!
+//! All state transitions are non-blocking: the UI polls a channel each frame.
+//! v0.3 upgrades: preflight config validation, restart with pending start,
+//! uptime tracking, timestamped + leveled log entries, Stopping state.
+
 use crate::config::BasaltConfig;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::Path;
@@ -9,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // hides the console popup on Windows; no-op elsewhere so the app builds everywhere
 #[cfg(windows)]
@@ -25,12 +34,21 @@ pub enum ServerState {
     SyncingPython,
     Starting,
     Running,
+    Stopping,
     Error(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogLevel {
+    Studio,
+    Info,
+    Warn,
+    Error,
 }
 
 #[derive(Debug, Clone)]
 pub enum LogEvent {
-    Line { is_err: bool, text: String },
+    Line { level: LogLevel, text: String },
     State(ServerState),
     Health { loaded: bool, raw: String },
     Pid(Option<u32>),
@@ -38,8 +56,42 @@ pub enum LogEvent {
 
 #[derive(Debug, Clone)]
 pub struct LogEntry {
-    pub is_err: bool,
+    pub time: String,
+    pub level: LogLevel,
     pub text: String,
+}
+
+pub struct PreflightIssue {
+    pub fatal: bool,
+    pub message: String,
+}
+
+fn now_hms() -> String {
+    chrono::Local::now().format("%H:%M:%S").to_string()
+}
+
+fn push_log(logs: &mut Vec<LogEntry>, level: LogLevel, text: impl Into<String>) {
+    logs.push(LogEntry {
+        time: now_hms(),
+        level,
+        text: text.into(),
+    });
+}
+
+fn classify(text: &str, from_stderr: bool) -> LogLevel {
+    if text.starts_with("[Basalt Studio]") || text.starts_with("> ") {
+        return LogLevel::Studio;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("error") || lower.contains("failed") || lower.contains("panic") {
+        LogLevel::Error
+    } else if lower.contains("warn") || lower.contains("warning") {
+        LogLevel::Warn
+    } else if from_stderr {
+        LogLevel::Info
+    } else {
+        LogLevel::Info
+    }
 }
 
 pub struct ProcessManager {
@@ -47,10 +99,15 @@ pub struct ProcessManager {
     stop_flag: Arc<AtomicBool>,
     rx: Receiver<LogEvent>,
     tx: Sender<LogEvent>,
+    pending_start: Option<BasaltConfig>,
+    stop_requested_at: Option<Instant>,
     pub state: ServerState,
     pub health_loaded: bool,
     pub health_raw: String,
     pub pid: Option<u32>,
+    pub started_at: Option<Instant>,
+    pub ever_healthy: bool,
+    pub log_limit: usize,
 }
 
 impl ProcessManager {
@@ -61,10 +118,15 @@ impl ProcessManager {
             stop_flag: Arc::new(AtomicBool::new(false)),
             rx,
             tx,
+            pending_start: None,
+            stop_requested_at: None,
             state: ServerState::Stopped,
             health_loaded: false,
             health_raw: String::new(),
             pid: None,
+            started_at: None,
+            ever_healthy: false,
+            log_limit: 4000,
         }
     }
 
@@ -75,39 +137,132 @@ impl ProcessManager {
         )
     }
 
+    /// Stopping is a distinct transient state so the UI can show progress.
+    pub fn is_stopping(&self) -> bool {
+        matches!(self.state, ServerState::Stopping)
+    }
+
+    pub fn uptime(&self) -> Option<Duration> {
+        self.started_at.map(|t| t.elapsed())
+    }
+
+    /// Config-only checks, mirroring basalt-desktop's "a switch checks the config first".
+    pub fn preflight(cfg: &BasaltConfig) -> Vec<PreflightIssue> {
+        let mut out = Vec::new();
+        let fatal = |m: String| PreflightIssue { fatal: true, message: m };
+        let warn = |m: String| PreflightIssue { fatal: false, message: m };
+
+        let dir = cfg.basalt_dir.trim();
+        if dir.is_empty() {
+            out.push(fatal("No Basalt directory selected.".into()));
+            return out;
+        }
+        if !Path::new(dir).is_dir() {
+            out.push(fatal(format!("Basalt directory does not exist: {dir}")));
+            return out;
+        }
+        if !cfg.basalt_exe_path().exists() {
+            out.push(fatal(format!(
+                "Engine not found: {}",
+                cfg.basalt_exe_path().display()
+            )));
+        }
+        let model = cfg.model_path.trim();
+        if model.is_empty() {
+            out.push(fatal("No model selected.".into()));
+        } else if !Path::new(model).exists() {
+            out.push(fatal(format!("Model file not found: {model}")));
+        }
+        if cfg.kv_resident > 0 && cfg.kv_resident < 20_480 {
+            out.push(fatal(format!(
+                "kv_resident {} is below the 20480 minimum (32768 recommended).",
+                cfg.kv_resident
+            )));
+        }
+        if cfg.max_context < 2048 {
+            out.push(fatal(format!(
+                "max_context {} is below 2048.",
+                cfg.max_context
+            )));
+        }
+        if cfg.host.trim() == "0.0.0.0"
+            && cfg.api_key.trim().is_empty()
+            && cfg.api_key_file.trim().is_empty()
+        {
+            out.push(warn(
+                "Binding to 0.0.0.0 without an API key exposes the server to the network.".into(),
+            ));
+        }
+        if !cfg.api_key_file.trim().is_empty() && !Path::new(cfg.api_key_file.trim()).exists() {
+            out.push(warn(format!(
+                "API key file does not exist: {}",
+                cfg.api_key_file.trim()
+            )));
+        }
+        let vision_on = !cfg.vision.trim().is_empty() && cfg.vision.trim() != "off";
+        if vision_on && cfg.image_url_hosts.trim().is_empty() && cfg.image_dirs.trim().is_empty() {
+            out.push(warn(
+                "Vision is enabled but no image sources (--image-url-host / --image-dir) are set."
+                    .into(),
+            ));
+        }
+        if cfg.extra_args.matches('"').count() % 2 == 1 {
+            out.push(warn("Extra CLI flags contain an unbalanced quote.".into()));
+        }
+        out
+    }
+
+    pub fn port_available(port: u16) -> bool {
+        TcpListener::bind(("127.0.0.1", port)).is_ok()
+    }
+
     pub fn start(&mut self, cfg: BasaltConfig, logs: &mut Vec<LogEntry>) {
-        if self.is_busy() {
+        if self.is_busy() || self.is_stopping() {
+            return;
+        }
+
+        // Preflight gate
+        let mut fatal: Option<String> = None;
+        for issue in Self::preflight(&cfg) {
+            if issue.fatal {
+                push_log(logs, LogLevel::Error, format!("Preflight: {}", issue.message));
+                if fatal.is_none() {
+                    fatal = Some(issue.message);
+                }
+            } else {
+                push_log(logs, LogLevel::Warn, format!("Preflight: {}", issue.message));
+            }
+        }
+        if fatal.is_none() && !Self::port_available(cfg.port) {
+            let msg = format!("Port {} is already in use by another program.", cfg.port);
+            push_log(logs, LogLevel::Error, format!("Preflight: {msg}"));
+            fatal = Some(msg);
+        }
+        if let Some(msg) = fatal {
+            self.state = ServerState::Error(msg);
             return;
         }
 
         let basalt_exe = cfg.basalt_exe_path();
-        if !basalt_exe.exists() {
-            let msg = format!("Executable not found: {}", basalt_exe.display());
-            logs.push(LogEntry { is_err: true, text: msg.clone() });
-            self.state = ServerState::Error(msg);
-            return;
-        }
-        if !Path::new(cfg.model_path.trim()).exists() {
-            let msg = format!("Model file not found: {}", cfg.model_path.trim());
-            logs.push(LogEntry { is_err: true, text: msg.clone() });
-            self.state = ServerState::Error(msg);
-            return;
-        }
 
         self.stop_flag.store(false, Ordering::SeqCst);
         self.health_loaded = false;
         self.health_raw.clear();
         self.pid = None;
+        self.started_at = None;
+        self.ever_healthy = false;
 
-        logs.push(LogEntry {
-            is_err: false,
-            text: format!("> Launching: {}", cfg.build_command_preview()),
-        });
+        push_log(
+            logs,
+            LogLevel::Studio,
+            format!("> Launching: {}", cfg.build_command_preview()),
+        );
 
         let tx = self.tx.clone();
         let child_slot = Arc::clone(&self.child);
         let stop_flag = Arc::clone(&self.stop_flag);
         let port = cfg.port;
+        let api_key = cfg.api_key.clone();
 
         self.state = if cfg.run_uv_sync {
             ServerState::SyncingPython
@@ -121,7 +276,7 @@ impl ProcessManager {
             if cfg.run_uv_sync {
                 let _ = tx.send(LogEvent::State(ServerState::SyncingPython));
                 let _ = tx.send(LogEvent::Line {
-                    is_err: false,
+                    level: LogLevel::Studio,
                     text: "[Basalt Studio] Syncing Python environment (uv sync)...".into(),
                 });
                 let mut uv_cmd = Command::new("uv");
@@ -131,9 +286,7 @@ impl ProcessManager {
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
                 hide_window(&mut uv_cmd);
-                let uv_res = uv_cmd.spawn();
-
-                match uv_res {
+                match uv_cmd.spawn() {
                     Ok(mut uv_child) => {
                         if let Some(out) = uv_child.stdout.take() {
                             spawn_line_reader(out, tx.clone(), false);
@@ -144,19 +297,25 @@ impl ProcessManager {
                         match uv_child.wait() {
                             Ok(status) if status.success() => {
                                 let _ = tx.send(LogEvent::Line {
-                                    is_err: false,
+                                    level: LogLevel::Studio,
                                     text: "[Basalt Studio] uv sync completed.".into(),
                                 });
                             }
                             Ok(status) => {
                                 let msg = format!("uv sync failed ({}).", status);
-                                let _ = tx.send(LogEvent::Line { is_err: true, text: msg.clone() });
+                                let _ = tx.send(LogEvent::Line {
+                                    level: LogLevel::Error,
+                                    text: msg.clone(),
+                                });
                                 let _ = tx.send(LogEvent::State(ServerState::Error(msg)));
                                 return;
                             }
                             Err(e) => {
                                 let msg = format!("Failed while waiting for uv sync: {}", e);
-                                let _ = tx.send(LogEvent::Line { is_err: true, text: msg.clone() });
+                                let _ = tx.send(LogEvent::Line {
+                                    level: LogLevel::Error,
+                                    text: msg.clone(),
+                                });
                                 let _ = tx.send(LogEvent::State(ServerState::Error(msg)));
                                 return;
                             }
@@ -164,7 +323,10 @@ impl ProcessManager {
                     }
                     Err(e) => {
                         let msg = format!("Failed to run `uv`: {}", e);
-                        let _ = tx.send(LogEvent::Line { is_err: true, text: msg.clone() });
+                        let _ = tx.send(LogEvent::Line {
+                            level: LogLevel::Error,
+                            text: msg.clone(),
+                        });
                         let _ = tx.send(LogEvent::State(ServerState::Error(msg)));
                         return;
                     }
@@ -179,7 +341,7 @@ impl ProcessManager {
             let args = cfg.build_args();
             let _ = tx.send(LogEvent::State(ServerState::Starting));
             let _ = tx.send(LogEvent::Line {
-                is_err: false,
+                level: LogLevel::Studio,
                 text: format!("[Basalt Studio] Starting Basalt server on port {}...", port),
             });
 
@@ -190,13 +352,15 @@ impl ProcessManager {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             hide_window(&mut basalt_cmd);
-            let spawn_res = basalt_cmd.spawn();
 
-            let mut proc_child = match spawn_res {
+            let mut proc_child = match basalt_cmd.spawn() {
                 Ok(c) => c,
                 Err(e) => {
-                    let msg = format!("Failed to launch basalt.exe: {}", e);
-                    let _ = tx.send(LogEvent::Line { is_err: true, text: msg.clone() });
+                    let msg = format!("Failed to launch basalt: {}", e);
+                    let _ = tx.send(LogEvent::Line {
+                        level: LogLevel::Error,
+                        text: msg.clone(),
+                    });
                     let _ = tx.send(LogEvent::State(ServerState::Error(msg)));
                     return;
                 }
@@ -222,9 +386,11 @@ impl ProcessManager {
             let tx_health = tx.clone();
             thread::spawn(move || {
                 while !stop_health.load(Ordering::SeqCst) {
-                    if let Some(body) = http_get(port, "/health", "") {
-                        let loaded = body.contains("\"loaded\": true")
-                            || body.contains("\"loaded\":true");
+                    if let Some(body) = http_get(port, "/health", &api_key) {
+                        let loaded = serde_json::from_str::<serde_json::Value>(&body)
+                            .ok()
+                            .and_then(|v| v.get("loaded").and_then(|l| l.as_bool()))
+                            .unwrap_or(true);
                         let _ = tx_health.send(LogEvent::Health { loaded, raw: body });
                         if loaded {
                             let _ = tx_health.send(LogEvent::State(ServerState::Running));
@@ -257,13 +423,16 @@ impl ProcessManager {
                         let _ = tx.send(LogEvent::Pid(None));
                         if exit.success() {
                             let _ = tx.send(LogEvent::Line {
-                                is_err: false,
+                                level: LogLevel::Studio,
                                 text: "[Basalt Studio] Server stopped cleanly.".into(),
                             });
                             let _ = tx.send(LogEvent::State(ServerState::Stopped));
                         } else {
                             let msg = format!("Basalt exited with code: {}", exit);
-                            let _ = tx.send(LogEvent::Line { is_err: true, text: msg.clone() });
+                            let _ = tx.send(LogEvent::Line {
+                                level: LogLevel::Error,
+                                text: msg.clone(),
+                            });
                             let _ = tx.send(LogEvent::State(ServerState::Error(msg)));
                         }
                         return;
@@ -277,7 +446,10 @@ impl ProcessManager {
                         stop_flag.store(true, Ordering::SeqCst);
                         let _ = tx.send(LogEvent::Pid(None));
                         let msg = format!("Process error: {}", e);
-                        let _ = tx.send(LogEvent::Line { is_err: true, text: msg.clone() });
+                        let _ = tx.send(LogEvent::Line {
+                            level: LogLevel::Error,
+                            text: msg.clone(),
+                        });
                         let _ = tx.send(LogEvent::State(ServerState::Error(msg)));
                         return;
                     }
@@ -290,16 +462,43 @@ impl ProcessManager {
             }
             let _ = tx.send(LogEvent::Pid(None));
             let _ = tx.send(LogEvent::Line {
-                is_err: false,
+                level: LogLevel::Studio,
                 text: "[Basalt Studio] Server stopped.".into(),
             });
             let _ = tx.send(LogEvent::State(ServerState::Stopped));
         });
     }
 
+    /// Stop, then start again once the process is fully down and the port is free.
+    pub fn restart(&mut self, cfg: BasaltConfig, logs: &mut Vec<LogEntry>) {
+        if !self.is_busy() && !self.is_stopping() {
+            self.start(cfg, logs);
+            return;
+        }
+        push_log(
+            logs,
+            LogLevel::Studio,
+            "[Basalt Studio] Restart requested — stopping engine...",
+        );
+        self.pending_start = Some(cfg);
+        self.stop();
+    }
+
     pub fn stop(&mut self) {
+        if matches!(self.state, ServerState::Stopped) {
+            return;
+        }
         self.stop_flag.store(true, Ordering::SeqCst);
         self.health_loaded = false;
+        if matches!(self.state, ServerState::Error(_)) {
+            // Nothing healthy to kill; recover to Stopped.
+            self.state = ServerState::Stopped;
+            self.started_at = None;
+            self.pid = None;
+            return;
+        }
+        self.stop_requested_at = Some(Instant::now());
+        self.state = ServerState::Stopping;
         let pid = self.pid.or_else(|| {
             let guard = self.child.lock().unwrap();
             guard.as_ref().map(|c| c.id())
@@ -308,7 +507,6 @@ impl ProcessManager {
             kill_pid_tree(p);
         }
         self.pid = None;
-        self.state = ServerState::Stopped;
     }
 
     pub fn poll_events(&mut self, logs: &mut Vec<LogEntry>) -> bool {
@@ -316,26 +514,76 @@ impl ProcessManager {
         while let Ok(ev) = self.rx.try_recv() {
             updated = true;
             match ev {
-                LogEvent::Line { is_err, text } => {
-                    logs.push(LogEntry { is_err, text });
-                    if logs.len() > 4000 {
-                        let drain = logs.len() - 3500;
-                        logs.drain(0..drain);
-                    }
-                }
+                LogEvent::Line { level, text } => push_log(logs, level, text),
                 LogEvent::State(s) => {
+                    match s {
+                        ServerState::Running => {
+                            if self.started_at.is_none() {
+                                self.started_at = Some(Instant::now());
+                            }
+                        }
+                        ServerState::Stopped => {
+                            self.started_at = None;
+                            self.health_loaded = false;
+                            self.stop_requested_at = None;
+                        }
+                        _ => {}
+                    }
                     self.state = s;
                 }
                 LogEvent::Health { loaded, raw } => {
                     self.health_loaded = loaded;
                     self.health_raw = raw;
+                    if loaded && !self.ever_healthy {
+                        self.ever_healthy = true;
+                        push_log(
+                            logs,
+                            LogLevel::Studio,
+                            "[Basalt Studio] Health check passed — server is ready.",
+                        );
+                    }
                 }
-                LogEvent::Pid(p) => {
-                    self.pid = p;
-                }
+                LogEvent::Pid(p) => self.pid = p,
             }
         }
+
+        // Safety net: never get stuck in Stopping if no monitor thread reports back
+        if self.is_stopping()
+            && self
+                .stop_requested_at
+                .map(|t| t.elapsed() > Duration::from_secs(3))
+                .unwrap_or(true)
+        {
+            self.state = ServerState::Stopped;
+            self.started_at = None;
+            self.stop_requested_at = None;
+            updated = true;
+        }
+
+        // Complete a pending restart once the engine is fully down and the port is free
+        if let Some(cfg) = self.pending_start.take() {
+            let down = matches!(self.state, ServerState::Stopped | ServerState::Error(_));
+            if down && Self::port_available(cfg.port) {
+                self.stop_requested_at = None;
+                self.start(cfg, logs);
+            } else {
+                self.pending_start = Some(cfg);
+            }
+            updated = true;
+        }
+
+        let limit = self.log_limit.max(500);
+        if logs.len() > limit {
+            let drain = logs.len() - (limit - 500).max(100);
+            logs.drain(0..drain);
+        }
         updated
+    }
+}
+
+impl Default for ProcessManager {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -354,7 +602,8 @@ fn spawn_line_reader<R: Read + Send + 'static>(reader: R, tx: Sender<LogEvent>, 
             match line {
                 Ok(text) => {
                     if !text.trim().is_empty() {
-                        let _ = tx.send(LogEvent::Line { is_err, text });
+                        let level = classify(&text, is_err);
+                        let _ = tx.send(LogEvent::Line { level, text });
                     }
                 }
                 Err(_) => break,
@@ -365,9 +614,10 @@ fn spawn_line_reader<R: Read + Send + 'static>(reader: R, tx: Sender<LogEvent>, 
 
 #[cfg(windows)]
 fn kill_pid_tree(pid: u32) {
-    let _ = Command::new("taskkill")
+    let mut cmd = Command::new("taskkill");
+    hide_window(&mut cmd);
+    let _ = cmd
         .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .creation_flags(0x0800_0000)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -393,7 +643,7 @@ fn http_get(port: u16, path: &str, api_key: &str) -> Option<String> {
         path, port
     );
     if !api_key.is_empty() {
-        req.push_str(&format!("Authorization: Bearer ***\r\n"));
+        req.push_str(&format!("Authorization: Bearer {}\r\n", api_key.trim()));
     }
     req.push_str("\r\n");
     stream.write_all(req.as_bytes()).ok()?;
@@ -405,5 +655,63 @@ fn http_get(port: u16, path: &str, api_key: &str) -> Option<String> {
         None
     } else {
         Some(body)
+    }
+}
+
+/// Open a path with the platform's file manager (explorer/Finder/xdg-open).
+pub fn open_in_file_manager(path: &str) {
+    let p = Path::new(path);
+    let target = if p.is_file() {
+        p.parent()
+            .map(|d| d.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.to_string())
+    } else {
+        path.to_string()
+    };
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("explorer");
+        hide_window(&mut cmd);
+        let _ = cmd.arg(&target).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(&target).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open").arg(&target).spawn();
+    }
+}
+
+/// Reveal a single file in the platform's file manager (explorer /select on Windows).
+pub fn reveal_file(path: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("explorer");
+        hide_window(&mut cmd);
+        let _ = cmd.args(["/select,", path]).spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        open_in_file_manager(path);
+    }
+}
+
+/// Open a URL in the default browser.
+pub fn open_url(url: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("cmd");
+        hide_window(&mut cmd);
+        let _ = cmd.args(["/C", "start", "", url]).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(url).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open").arg(url).spawn();
     }
 }

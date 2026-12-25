@@ -1,0 +1,334 @@
+//! Shared UI components: cards, badges, nav items, progress meters,
+//! floating toasts and confirmation modals (basalt-desktop-style confirm cards).
+
+use crate::{theme, Tab};
+use egui::{
+    Align, Align2, Area, Color32, FontId, Frame, Id, Layout, Margin, Order, Rect,
+    Response, RichText, Rounding, Sense, Stroke, Vec2,
+};
+use std::time::Instant;
+
+pub(crate) fn card<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: Option<&str>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let inner = Frame::none()
+        .fill(theme::BG_CARD)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(Margin::same(14.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).size(14.5).strong().color(theme::TEXT_PRIMARY));
+            if let Some(sub) = subtitle {
+                ui.label(RichText::new(sub).size(11.5).color(theme::TEXT_MUTED));
+            }
+            ui.add_space(6.0);
+            add_contents(ui)
+        })
+        .inner;
+    ui.add_space(8.0);
+    inner
+}
+
+pub(crate) fn kv_row(ui: &mut egui::Ui, label: &str, hint: &str, widget: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(220.0, 26.0),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.label(RichText::new(label).size(12.5).color(theme::TEXT_PRIMARY));
+                if !hint.is_empty() {
+                    ui.label(RichText::new(hint).size(10.5).color(theme::TEXT_MUTED));
+                }
+            },
+        );
+        ui.with_layout(Layout::left_to_right(Align::Center), widget);
+    });
+    ui.add_space(4.0);
+}
+
+pub(crate) fn page_header(ui: &mut egui::Ui, icon: &str, title: &str, subtitle: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(icon).size(20.0).color(theme::ACCENT));
+        ui.label(RichText::new(title).size(20.0).strong().color(theme::TEXT_PRIMARY));
+    });
+    ui.label(RichText::new(subtitle).size(12.5).color(theme::TEXT_MUTED));
+    ui.add_space(12.0);
+}
+
+pub(crate) fn badge(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
+    Frame::none()
+        .fill(bg)
+        .rounding(Rounding::same(99.0))
+        .inner_margin(Margin::symmetric(9.0, 4.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.0).strong().color(fg));
+        });
+}
+
+pub(crate) fn stat_card(ui: &mut egui::Ui, title: &str, value: &str, sub: &str) {
+    Frame::none()
+        .fill(theme::BG_CARD)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(Margin::same(12.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).size(10.0).strong().color(theme::TEXT_MUTED));
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(value)
+                    .size(18.0)
+                    .strong()
+                    .monospace()
+                    .color(theme::TEXT_PRIMARY),
+            );
+            ui.label(RichText::new(sub).size(11.0).color(theme::TEXT_SECONDARY));
+        });
+}
+
+/// Sidebar navigation row with a phosphor icon and an active accent bar.
+pub(crate) fn nav_item(ui: &mut egui::Ui, current: &mut Tab, target: Tab, icon: &str, label: &str) {
+    let active = *current == target;
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 31.0), Sense::click());
+    let painter = ui.painter();
+
+    let bg = if active {
+        theme::ACCENT.gamma_multiply(0.16)
+    } else if resp.hovered() {
+        theme::BG_CARD_ALT
+    } else {
+        Color32::TRANSPARENT
+    };
+    painter.rect_filled(rect, Rounding::same(7.0), bg);
+    if active {
+        painter.rect_filled(
+            Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 6.0), Vec2::new(3.0, rect.height() - 12.0)),
+            Rounding::same(2.0),
+            theme::ACCENT,
+        );
+    }
+    let icon_color = if active { theme::ACCENT } else { theme::TEXT_MUTED };
+    painter.text(
+        rect.left_center() + Vec2::new(12.0, 0.0),
+        Align2::LEFT_CENTER,
+        icon,
+        FontId::proportional(14.5),
+        icon_color,
+    );
+    let text_color = if active {
+        Color32::WHITE
+    } else {
+        theme::TEXT_SECONDARY
+    };
+    painter.text(
+        rect.left_center() + Vec2::new(34.0, 0.0),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        text_color,
+    );
+
+    let resp = resp.on_hover_text(label);
+    if resp.clicked() {
+        *current = target;
+    }
+}
+
+/// Horizontal usage meter with a label row (used for VRAM/RAM/disk).
+pub(crate) fn meter(ui: &mut egui::Ui, label: &str, right: &str, fraction: f32, color: Color32) {
+    let frac = fraction.clamp(0.0, 1.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(11.5).color(theme::TEXT_SECONDARY));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(right).size(11.5).monospace().color(theme::TEXT_PRIMARY));
+        });
+    });
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, Rounding::same(4.0), theme::BG_INPUT);
+    if frac > 0.002 {
+        let fill_w = (rect.width() * frac).max(4.0);
+        painter.rect_filled(
+            Rect::from_min_size(rect.left_top(), Vec2::new(fill_w, rect.height())),
+            Rounding::same(4.0),
+            color,
+        );
+    }
+    ui.add_space(4.0);
+}
+
+/// Read-only key/value line for info panels.
+pub(crate) fn info_row(ui: &mut egui::Ui, label: &str, value: &str, mono: bool) {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(Vec2::new(180.0, 18.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.label(RichText::new(label).size(12.0).color(theme::TEXT_MUTED));
+        });
+        let rt = RichText::new(value).size(12.0).color(theme::TEXT_PRIMARY);
+        let rt = if mono { rt.monospace() } else { rt };
+        ui.label(rt);
+    });
+}
+
+pub(crate) fn icon_button(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> Response {
+    let btn = egui::Button::new(RichText::new(icon).size(15.0))
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(6.0))
+        .min_size(Vec2::new(28.0, 26.0));
+    ui.add(btn).on_hover_text(tooltip)
+}
+
+// ---------------------------------------------------------------------------
+// Toasts
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToastKind {
+    Success,
+    Error,
+    Info,
+}
+
+pub(crate) struct Toast {
+    pub msg: String,
+    pub kind: ToastKind,
+    pub born: Instant,
+}
+
+pub(crate) const TOAST_LIFE_SECS: f32 = 3.6;
+
+pub(crate) fn render_toasts(ctx: &egui::Context, toasts: &[Toast]) {
+    Area::new(Id::new("basalt_toasts"))
+        .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-18.0, -58.0))
+        .order(Order::Foreground)
+        .show(ctx, |ui| {
+            ui.set_width(320.0);
+            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                for t in toasts.iter().rev() {
+                    let age = t.born.elapsed().as_secs_f32();
+                    let alpha = if age > TOAST_LIFE_SECS - 0.5 {
+                        ((TOAST_LIFE_SECS - age) / 0.5).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let (icon, color) = match t.kind {
+                        ToastKind::Success => (egui_phosphor::regular::CHECK_CIRCLE, theme::GREEN),
+                        ToastKind::Error => (egui_phosphor::regular::X_CIRCLE, theme::RED),
+                        ToastKind::Info => (egui_phosphor::regular::INFO, theme::ACCENT),
+                    };
+                    Frame::none()
+                        .fill(theme::BG_CARD_ALT.gamma_multiply(alpha.max(0.02)))
+                        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.55 * alpha)))
+                        .rounding(Rounding::same(9.0))
+                        .inner_margin(Margin::symmetric(12.0, 9.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(icon)
+                                        .size(15.0)
+                                        .color(color.gamma_multiply(alpha)),
+                                );
+                                ui.label(
+                                    RichText::new(&t.msg)
+                                        .size(12.0)
+                                        .color(theme::TEXT_PRIMARY.gamma_multiply(alpha)),
+                                );
+                            });
+                        });
+                    ui.add_space(6.0);
+                }
+            });
+        });
+}
+
+// ---------------------------------------------------------------------------
+// Confirmation modal (basalt-desktop uses confirm cards for destructive acts)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ConfirmAction {
+    ResetConfig,
+    DeleteProfile(usize),
+    ClearChat,
+    StopServer,
+    ClearLogs,
+    ResetSettings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfirmResult {
+    Open,
+    Confirmed,
+    Cancelled,
+}
+
+pub(crate) fn render_confirm(ctx: &egui::Context, action: &ConfirmAction, body: &str) -> ConfirmResult {
+    let (title, confirm_label, danger) = match action {
+        ConfirmAction::ResetConfig => ("Reset configuration", "Reset", true),
+        ConfirmAction::DeleteProfile(_) => ("Delete preset", "Delete", true),
+        ConfirmAction::ClearChat => ("Clear conversation", "Clear", true),
+        ConfirmAction::StopServer => ("Stop server", "Stop", true),
+        ConfirmAction::ClearLogs => ("Clear console logs", "Clear", false),
+        ConfirmAction::ResetSettings => ("Reset app settings", "Reset", true),
+    };
+
+    // Dim the whole app behind the dialog
+    let screen = ctx.screen_rect();
+    ctx.layer_painter(egui::LayerId::new(Order::Middle, Id::new("modal_overlay")))
+        .rect_filled(screen, Rounding::ZERO, Color32::from_black_alpha(150));
+
+    let mut result = ConfirmResult::Open;
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .frame(
+            Frame::none()
+                .fill(theme::BG_CARD)
+                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                .rounding(Rounding::same(12.0))
+                .inner_margin(Margin::same(18.0))
+                .shadow(ctx.style().visuals.window_shadow),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.label(RichText::new(body).size(13.0).color(theme::TEXT_SECONDARY));
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let confirm_color = if danger { theme::RED } else { theme::ACCENT };
+                    let btn = egui::Button::new(
+                        RichText::new(confirm_label).size(12.5).strong().color(Color32::WHITE),
+                    )
+                    .fill(confirm_color)
+                    .rounding(Rounding::same(7.0))
+                    .min_size(Vec2::new(84.0, 28.0));
+                    if ui.add(btn).clicked() {
+                        result = ConfirmResult::Confirmed;
+                    }
+                    let cancel = egui::Button::new(RichText::new("Cancel").size(12.5))
+                        .fill(theme::BG_CARD_ALT)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .rounding(Rounding::same(7.0))
+                        .min_size(Vec2::new(84.0, 28.0));
+                    if ui.add(cancel).clicked() {
+                        result = ConfirmResult::Cancelled;
+                    }
+                });
+            });
+        });
+
+    if result == ConfirmResult::Open {
+        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+            result = ConfirmResult::Confirmed;
+        } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            result = ConfirmResult::Cancelled;
+        }
+    }
+    result
+}

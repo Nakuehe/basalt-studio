@@ -5,12 +5,37 @@
 <h1 align="center">Basalt Studio</h1>
 
 <p align="center">
-  A lightweight, native Rust desktop UI for configuring and launching the <a href="https://github.com/jesdga95/basalt">Basalt</a> LLM inference server on Windows and macOS.
+  A lightweight, native Rust desktop UI for configuring and launching the <a href="https://github.com/jesdga95/basalt">Basalt</a> LLM inference server on Windows and macOS — with a built-in streaming chat playground and live system monitor.
+</p>
+
+<p align="center">
+  LM Studio–inspired layout, styled after the <a href="https://github.com/jesdga95/basalt-desktop">Basalt Desktop</a> console language (ember accents, confirm cards, folded thinking).
 </p>
 
 ## Features
 
-A lightweight, native desktop app with an LM Studio–inspired interface — easy to use and easy to configure. Pick your Basalt folder and model, tweak any server setting from the sidebar tabs, and start or stop the server with one click.
+### Launch & configure
+- Pick your Basalt folder and `.basalt` model, tweak any server setting from the sidebar tabs, start/stop the server with one click.
+- **Preflight validation before launch** (like Basalt Desktop's "a switch checks the config first"): missing engine/model, invalid `kv-resident` / `max-context`, port-in-use detection, `0.0.0.0` without an API key, unbalanced quotes in extra flags.
+- Live command-line preview of the exact `basalt serve ...` invocation; export to `.bat` or `basalt_config.json` (v2).
+- Named presets: save / apply / rename / duplicate / delete (with confirmation) / import & export preset libraries.
+- First-run onboarding banner, floating toasts, confirmation dialogs for destructive actions.
+
+### Chat playground (new in 0.3)
+- Streams against the local OpenAI-compatible endpoint (`/v1/chat/completions`, SSE) with live tok/s and token usage.
+- **Folded thinking** (`reasoning_content`) in a collapsible "Thought process" block.
+- Markdown-lite rendering: headings, bullets, quotes, inline `code` / `**bold**`, fenced code blocks with copy buttons.
+- Edit & resend, regenerate, stop with Esc; Enter sends, Shift+Enter inserts a newline.
+- Image attachments (base64 data URLs) when Vision is enabled; system prompt + temperature + max-tokens overrides; model picker fed by `/v1/models`; export the conversation as Markdown.
+
+### System monitor (new in 0.3)
+- Live GPU figures via `nvidia-smi` (name, VRAM used/total, utilization, temperature, power), CPU/RAM via sysinfo, per-drive free space — refreshed every ~2 s.
+- Storage overview: engine binary path/size/modified date, scanned model totals, config file location.
+
+### Console & process
+- Timestamped, level-tagged logs (STD/INF/WRN/ERR) with text + level filters, auto-scroll, copy and `.log` export.
+- Restart with automatic pending start (waits for the process to die and the port to free), uptime tracking, pulsing status pill in the header.
+- Debounced auto-save or manual Ctrl+S; UI scale 0.8–1.6×; keyboard shortcuts (Ctrl+1…9/0 for tabs).
 
 ## Building from Source
 
@@ -50,9 +75,20 @@ Binaries you build yourself carry no quarantine attribute, so Gatekeeper runs th
 2. On the **Dashboard** tab, browse to your Basalt directory (containing `bin\basalt.exe`) and select your `.basalt` model file.
 3. Adjust context size, KV format, server host/port, API key, or any other option.
 4. Click **START SERVER**. OpenAI-compatible endpoints are served at `http://<host>:<port>/v1`.
-5. For image input, set **Server & API → Vision** mode (`dynamic` for in-engine encoding, `cpu` or a GPU number for a sidecar) and allow your image sources (`--image-url-host` / `--image-dir`).
+5. Open the **Chat** tab to talk to the running server — streaming replies, folded thinking, image attachments.
+6. For image input, set **Server & API → Vision** mode (`dynamic` for in-engine encoding, `cpu` or a GPU number for a sidecar) and allow your image sources (`--image-url-host` / `--image-dir`).
 
 All settings are saved locally in `basalt_studio_config.json` next to `basalt-studio.exe` (ignored by git).
+
+## Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| Ctrl+S | Save configuration |
+| Ctrl+1…9, 0 | Jump between tabs |
+| Enter / Ctrl+Enter | Send chat message |
+| Shift+Enter | New line in the composer |
+| Escape | Stop streaming / close dialog |
 
 ## License
 

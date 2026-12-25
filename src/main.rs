@@ -1,49 +1,66 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chat_client;
 mod config;
+mod hardware;
 mod runner;
 mod theme;
+mod ui;
 
 use config::{
-    format_bytes, format_context_short, scan_models_dir, AppStore, BasaltConfig, ModelFileInfo,
-    SavedProfile,
+    format_context_short, scan_models_dir, AppSettings, AppStore, BasaltConfig, ModelFileInfo,
 };
 use eframe::egui;
-use egui::{Align, Color32, Frame, Layout, Margin, RichText, Rounding, ScrollArea, Stroke, Vec2};
-use runner::{LogEntry, ProcessManager, ServerState};
-use std::fs;
-use std::path::Path;
+use egui::{
+    Align, Color32, Frame, Layout, Margin, RichText, Rounding, ScrollArea, Sense, Stroke, Vec2,
+};
+use hardware::HardwareMonitor;
+use runner::{LogEntry, LogLevel, ProcessManager, ServerState};
 use std::time::{Duration, Instant};
+use ui::chat_view::ChatState;
+use ui::widgets::{self as w, ConfirmAction, ConfirmResult, Toast, ToastKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
+pub(crate) enum Tab {
     Dashboard,
+    Chat,
     Models,
+    Logs,
     ContextKv,
     DraftingPerf,
     MemoryCache,
-    ServerApi,
     Sampling,
     GpuExtra,
-    Logs,
+    ServerApi,
     Profiles,
+    System,
+    Settings,
 }
 
 const LOGO_RGBA: &[u8] = include_bytes!("../assets/logo_64.rgba");
 
-struct BasaltStudioApp {
-    store: AppStore,
-    tab: Tab,
-    pm: ProcessManager,
-    logs: Vec<LogEntry>,
-    models: Vec<ModelFileInfo>,
-    new_profile_name: String,
-    log_filter: String,
-    log_auto_scroll: bool,
-    show_api_key: bool,
-    toast: Option<(String, Instant)>,
-    dirty: bool,
-    logo_tex: egui::TextureHandle,
+pub(crate) struct BasaltStudioApp {
+    pub store: AppStore,
+    pub tab: Tab,
+    pub pm: ProcessManager,
+    pub logs: Vec<LogEntry>,
+    pub models: Vec<ModelFileInfo>,
+    pub new_profile_name: String,
+    pub log_filter: String,
+    pub log_level: String,
+    pub log_auto_scroll: bool,
+    pub show_api_key: bool,
+    pub toasts: Vec<Toast>,
+    pub dirty: bool,
+    pub dirty_since: Option<Instant>,
+    pub applied_scale: f32,
+    pub logo_tex: egui::TextureHandle,
+    pub hw: HardwareMonitor,
+    pub chat: ChatState,
+    pub modal: Option<ConfirmAction>,
+    pub renaming_profile: Option<(usize, String)>,
+    pub model_filter: String,
+    pub model_sort: String,
 }
 
 impl BasaltStudioApp {
@@ -54,91 +71,248 @@ impl BasaltStudioApp {
             .egui_ctx
             .load_texture("basalt_logo", logo_img, egui::TextureOptions::LINEAR);
         let store = AppStore::load();
+        let scale = store.settings.ui_scale.clamp(0.8, 1.6);
+        cc.egui_ctx.set_pixels_per_point(scale);
         let models = scan_models_dir(&store.models_dir);
+        let mut pm = ProcessManager::new();
+        pm.log_limit = store.settings.log_limit.max(500);
         let logs = vec![LogEntry {
-            is_err: false,
-            text: "[Basalt Studio] Ready. Select your Basalt folder and .basalt model in Dashboard.".into(),
+            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+            level: LogLevel::Studio,
+            text: "[Basalt Studio] Ready. Select your Basalt folder and .basalt model in Dashboard."
+                .into(),
         }];
         Self {
             store,
             tab: Tab::Dashboard,
-            pm: ProcessManager::new(),
+            pm,
             logs,
             models,
             new_profile_name: String::new(),
             log_filter: String::new(),
+            log_level: "all".to_string(),
             log_auto_scroll: true,
             show_api_key: false,
-            toast: None,
+            toasts: Vec::new(),
             dirty: false,
+            dirty_since: None,
+            applied_scale: scale,
             logo_tex,
+            hw: HardwareMonitor::new(),
+            chat: ChatState::default(),
+            modal: None,
+            renaming_profile: None,
+            model_filter: String::new(),
+            model_sort: "name".to_string(),
         }
     }
 
-    fn set_toast(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), Instant::now()));
+    // ---- toasts -------------------------------------------------------------
+
+    pub(crate) fn toast(&mut self, msg: impl Into<String>) {
+        self.push_toast(ToastKind::Success, msg.into());
     }
 
-    fn save_store(&mut self) {
+    pub(crate) fn toast_error(&mut self, msg: impl Into<String>) {
+        self.push_toast(ToastKind::Error, msg.into());
+    }
+
+    pub(crate) fn toast_info(&mut self, msg: impl Into<String>) {
+        self.push_toast(ToastKind::Info, msg.into());
+    }
+
+    fn push_toast(&mut self, kind: ToastKind, msg: String) {
+        self.toasts.push(Toast {
+            msg,
+            kind,
+            born: Instant::now(),
+        });
+        while self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+    }
+
+    // ---- server control ------------------------------------------------------
+
+    pub(crate) fn start_server(&mut self) {
+        let _ = self.store.save();
+        self.dirty = false;
+        self.dirty_since = None;
+        let cfg = self.store.active_config.clone();
+        self.pm.start(cfg, &mut self.logs);
+        if let ServerState::Error(e) = &self.pm.state {
+            self.toast_error(e.clone());
+        } else {
+            self.toast_info("Starting Basalt server…");
+        }
+    }
+
+    pub(crate) fn request_stop(&mut self) {
+        if self.store.settings.confirm_stop
+            && matches!(
+                self.pm.state,
+                ServerState::Running | ServerState::Starting | ServerState::SyncingPython
+            )
+        {
+            self.modal = Some(ConfirmAction::StopServer);
+        } else {
+            self.stop_now();
+        }
+    }
+
+    pub(crate) fn stop_now(&mut self) {
+        self.pm.stop();
+        self.toast_info("Stopping server…");
+    }
+
+    pub(crate) fn restart_server(&mut self) {
+        let _ = self.store.save();
+        self.dirty = false;
+        let cfg = self.store.active_config.clone();
+        self.pm.restart(cfg, &mut self.logs);
+        self.toast_info("Restarting server…");
+    }
+
+    pub(crate) fn save_store(&mut self) {
         match self.store.save() {
             Ok(()) => {
                 self.dirty = false;
-                self.set_toast("Configuration saved.");
+                self.dirty_since = None;
+                self.toast("Configuration saved.");
             }
-            Err(e) => self.set_toast(format!("Failed to save config: {}", e)),
+            Err(e) => self.toast_error(format!("Failed to save config: {e}")),
         }
     }
 
-    fn card<R>(ui: &mut egui::Ui, title: &str, subtitle: Option<&str>, add_contents: impl FnOnce(&mut egui::Ui) -> R) {
-        Frame::none()
-            .fill(theme::BG_CARD)
-            .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
-            .rounding(Rounding::same(10.0))
-            .inner_margin(Margin::same(14.0))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(title).size(14.5).strong().color(theme::TEXT_PRIMARY));
-                if let Some(sub) = subtitle {
-                    ui.label(RichText::new(sub).size(11.5).color(theme::TEXT_MUTED));
+    fn run_confirm(&mut self, action: &ConfirmAction) {
+        match action {
+            ConfirmAction::ResetConfig => {
+                self.store.active_config = BasaltConfig::default_generic();
+                self.dirty = true;
+                self.toast("Reset to default configuration.");
+            }
+            ConfirmAction::DeleteProfile(idx) => {
+                if *idx < self.store.profiles.len() {
+                    let name = self.store.profiles[*idx].name.clone();
+                    self.store.profiles.remove(*idx);
+                    self.save_store();
+                    self.toast(format!("Preset deleted: {name}"));
                 }
-                ui.add_space(6.0);
-                add_contents(ui);
-            });
-        ui.add_space(8.0);
+            }
+            ConfirmAction::ClearChat => {
+                self.chat.messages.clear();
+                self.chat.stats = Default::default();
+                self.toast("Conversation cleared.");
+            }
+            ConfirmAction::StopServer => self.stop_now(),
+            ConfirmAction::ClearLogs => {
+                self.logs.clear();
+                self.toast("Logs cleared.");
+            }
+            ConfirmAction::ResetSettings => {
+                self.store.settings = AppSettings::default();
+                let _ = self.store.save();
+                self.toast("App settings reset.");
+            }
+        }
     }
 
-    fn kv_row(ui: &mut egui::Ui, label: &str, hint: &str, widget: impl FnOnce(&mut egui::Ui)) {
-        ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(220.0, 26.0),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ui.label(RichText::new(label).size(12.5).color(theme::TEXT_PRIMARY));
-                    if !hint.is_empty() {
-                        ui.label(RichText::new(hint).size(10.5).color(theme::TEXT_MUTED));
-                    }
-                },
-            );
-            ui.with_layout(Layout::left_to_right(Align::Center), widget);
-        });
-        ui.add_space(4.0);
+    fn modal_body(&self, action: &ConfirmAction) -> String {
+        match action {
+            ConfirmAction::ResetConfig => {
+                "Replace the active configuration with Basalt defaults? Paths, model selection and every engine option will be reset.".into()
+            }
+            ConfirmAction::DeleteProfile(idx) => {
+                let name = self
+                    .store
+                    .profiles
+                    .get(*idx)
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("?");
+                format!("Delete preset \"{name}\"? This cannot be undone.")
+            }
+            ConfirmAction::ClearChat => {
+                "Remove all messages in this conversation? This cannot be undone.".into()
+            }
+            ConfirmAction::StopServer => {
+                "Stop the Basalt server? Active requests will be terminated.".into()
+            }
+            ConfirmAction::ClearLogs => "Clear all console log lines?".into(),
+            ConfirmAction::ResetSettings => {
+                "Restore application settings (auto-save, confirmations, log limit, UI scale) to their defaults?".into()
+            }
+        }
     }
 }
 
 impl eframe::App for BasaltStudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let had_events = self.pm.poll_events(&mut self.logs);
-        if self.pm.is_busy() || had_events {
-            ctx.request_repaint_after(Duration::from_millis(120));
+        // ---- background pumps -------------------------------------------------
+        let had_pm = self.pm.poll_events(&mut self.logs);
+        let had_chat = self.chat.poll();
+        let had_hw = self.hw.poll();
+        let _ = (had_pm, had_chat, had_hw);
+
+        // ---- UI scale ---------------------------------------------------------
+        let want_scale = self.store.settings.ui_scale.clamp(0.8, 1.6);
+        if (want_scale - self.applied_scale).abs() > 0.001 {
+            ctx.set_pixels_per_point(want_scale);
+            self.applied_scale = want_scale;
+        }
+        self.pm.log_limit = self.store.settings.log_limit.max(500);
+
+        // ---- auto-save (debounced) --------------------------------------------
+        if self.dirty {
+            if self.dirty_since.is_none() {
+                self.dirty_since = Some(Instant::now());
+            }
+            if self.store.settings.auto_save
+                && self.dirty_since.map(|t| t.elapsed() > Duration::from_millis(1500)).unwrap_or(false)
+            {
+                if self.store.save().is_ok() {
+                    self.dirty = false;
+                    self.dirty_since = None;
+                    self.toast_info("Auto-saved.");
+                }
+            }
+        } else {
+            self.dirty_since = None;
         }
 
-        if let Some((_, ts)) = &self.toast {
-            if ts.elapsed() > Duration::from_secs(3) + Duration::from_millis(500) {
-                self.toast = None;
+        // ---- toast expiry ------------------------------------------------------
+        self.toasts
+            .retain(|t| t.born.elapsed().as_secs_f32() < w::TOAST_LIFE_SECS);
+
+        // ---- keyboard shortcuts -------------------------------------------------
+        if self.modal.is_none() {
+            let ctrl = ctx.input(|i| i.modifiers.command);
+            if ctrl {
+                if ctx.input(|i| i.key_pressed(egui::Key::S)) {
+                    self.save_store();
+                }
+                let num_tab = ctx.input(|i| {
+                    if i.key_pressed(egui::Key::Num1) { Some(Tab::Dashboard) }
+                    else if i.key_pressed(egui::Key::Num2) { Some(Tab::Chat) }
+                    else if i.key_pressed(egui::Key::Num3) { Some(Tab::Models) }
+                    else if i.key_pressed(egui::Key::Num4) { Some(Tab::Logs) }
+                    else if i.key_pressed(egui::Key::Num5) { Some(Tab::ContextKv) }
+                    else if i.key_pressed(egui::Key::Num6) { Some(Tab::DraftingPerf) }
+                    else if i.key_pressed(egui::Key::Num7) { Some(Tab::MemoryCache) }
+                    else if i.key_pressed(egui::Key::Num8) { Some(Tab::ServerApi) }
+                    else if i.key_pressed(egui::Key::Num9) { Some(Tab::Sampling) }
+                    else if i.key_pressed(egui::Key::Num0) { Some(Tab::System) }
+                    else { None }
+                });
+                if let Some(t) = num_tab {
+                    self.tab = t;
+                }
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.chat.streaming {
+                self.chat.stop();
             }
         }
 
-        // Top Header Bar
+        // ---- header -------------------------------------------------------------
         egui::TopBottomPanel::top("header")
             .frame(
                 Frame::none()
@@ -150,16 +324,31 @@ impl eframe::App for BasaltStudioApp {
                 ui.horizontal(|ui| {
                     ui.image((self.logo_tex.id(), Vec2::new(26.0, 26.0)));
                     ui.add_space(4.0);
-                    ui.label(RichText::new("BASALT STUDIO").size(16.0).strong().color(theme::TEXT_PRIMARY));
+                    ui.label(
+                        RichText::new("BASALT STUDIO")
+                            .size(16.0)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                            .size(10.5)
+                            .color(theme::TEXT_MUTED),
+                    );
                     ui.add_space(8.0);
-                    badge(ui, &self.store.active_config.model_filename(), theme::BG_CARD_ALT, theme::TEXT_SECONDARY);
-                    badge(
+                    w::badge(
+                        ui,
+                        &self.store.active_config.model_filename(),
+                        theme::BG_CARD_ALT,
+                        theme::TEXT_SECONDARY,
+                    );
+                    w::badge(
                         ui,
                         &format!("ctx {}", format_context_short(self.store.active_config.max_context)),
                         theme::BG_CARD_ALT,
                         theme::TEXT_SECONDARY,
                     );
-                    badge(
+                    w::badge(
                         ui,
                         &format!("kv {}", self.store.active_config.kv),
                         theme::BG_CARD_ALT,
@@ -168,46 +357,62 @@ impl eframe::App for BasaltStudioApp {
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let running = self.pm.is_busy();
-                        let btn_text = if running { "STOP SERVER" } else { "START SERVER" };
-                        let btn_color = if running { theme::RED } else { theme::ACCENT };
+                        let stopping = self.pm.is_stopping();
+                        let btn_text = if running || stopping {
+                            format!("{}  STOP SERVER", egui_phosphor::regular::STOP)
+                        } else {
+                            format!("{}  START SERVER", egui_phosphor::regular::PLAY)
+                        };
+                        let btn_color = if running || stopping { theme::RED } else { theme::ACCENT };
                         let btn = egui::Button::new(
                             RichText::new(btn_text).size(12.5).strong().color(Color32::WHITE),
                         )
                         .fill(btn_color)
                         .rounding(Rounding::same(7.0))
-                        .min_size(Vec2::new(124.0, 30.0));
-
-                        if ui.add(btn).clicked() {
+                        .min_size(Vec2::new(150.0, 30.0));
+                        if ui.add_enabled(!stopping, btn).clicked() {
                             if running {
-                                self.pm.stop();
-                                self.set_toast("Stopping server...");
+                                self.request_stop();
                             } else {
-                                let _ = self.store.save();
-                                self.dirty = false;
-                                let cfg = self.store.active_config.clone();
-                                self.pm.start(cfg, &mut self.logs);
-                                self.tab = Tab::Logs;
+                                self.start_server();
                             }
                         }
 
-                        if ui.button("Copy URL").clicked() {
-                            ui.output_mut(|o| o.copied_text = self.store.active_config.local_url());
-                            self.set_toast("API URL copied.");
+                        // restart
+                        let restart_resp = w::icon_button(
+                            ui,
+                            egui_phosphor::regular::ARROW_CLOCKWISE,
+                            "Restart server (stop + start)",
+                        );
+                        if restart_resp.clicked() && running {
+                            self.restart_server();
                         }
 
-                        let (label, color) = match &self.pm.state {
-                            ServerState::Stopped => ("Stopped", theme::TEXT_MUTED),
-                            ServerState::SyncingPython => ("Syncing uv...", theme::AMBER),
-                            ServerState::Starting => ("Starting...", theme::AMBER),
-                            ServerState::Running => ("Running", theme::GREEN),
-                            ServerState::Error(_) => ("Error", theme::RED),
-                        };
-                        badge(ui, label, color.gamma_multiply(0.18), color);
+                        // open web UI if configured
+                        let cfg = self.store.active_config.clone();
+                        if !cfg.web_port.trim().is_empty() {
+                            let host = if cfg.web_host.trim().is_empty() || cfg.web_host == "0.0.0.0" {
+                                "127.0.0.1"
+                            } else {
+                                cfg.web_host.trim()
+                            };
+                            let url = format!("http://{}:{}", host, cfg.web_port.trim());
+                            if w::icon_button(ui, egui_phosphor::regular::GLOBE, "Open web UI").clicked() {
+                                runner::open_url(&url);
+                            }
+                        }
+
+                        if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy API URL").clicked() {
+                            ui.output_mut(|o| o.copied_text = cfg.local_url());
+                            self.toast("API URL copied.");
+                        }
+
+                        status_pill(ui, &self.pm);
                     });
                 });
             });
 
-        // Bottom Live Command Preview Bar
+        // ---- bottom command bar ---------------------------------------------------
         egui::TopBottomPanel::bottom("cmd_bar")
             .frame(
                 Frame::none()
@@ -217,36 +422,57 @@ impl eframe::App for BasaltStudioApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("CMD:").size(11.0).strong().color(theme::TEXT_MUTED));
+                    ui.label(
+                        RichText::new("CMD:")
+                            .size(11.0)
+                            .strong()
+                            .color(theme::TEXT_MUTED),
+                    );
                     let preview = self.store.active_config.build_command_preview();
-                    let short = if preview.len() > 130 {
-                        format!("{}...", &preview[..130])
+                    let max_chars = 130;
+                    let short: String = preview.chars().take(max_chars).collect();
+                    let short = if preview.chars().count() > max_chars {
+                        format!("{short}…")
                     } else {
-                        preview.clone()
+                        short
                     };
-                    ui.label(RichText::new(short).monospace().size(11.0).color(theme::TEXT_SECONDARY))
-                        .on_hover_text(&preview);
+                    ui.label(
+                        RichText::new(short)
+                            .monospace()
+                            .size(11.0)
+                            .color(theme::TEXT_SECONDARY),
+                    )
+                    .on_hover_text(&preview);
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let save_lbl = if self.dirty { "Save Config *" } else { "Save Config" };
-                        if ui.button(save_lbl).clicked() {
+                        let save_btn = egui::Button::new(
+                            RichText::new(format!(
+                                "{}  Save Config{}",
+                                egui_phosphor::regular::FLOPPY_DISK,
+                                if self.dirty { " •" } else { "" }
+                            ))
+                            .size(12.0)
+                            .color(if self.dirty { Color32::WHITE } else { theme::TEXT_PRIMARY }),
+                        )
+                        .fill(if self.dirty { theme::ACCENT } else { theme::BG_CARD_ALT })
+                        .rounding(Rounding::same(7.0));
+                        if ui.add(save_btn).clicked() {
                             self.save_store();
                         }
-                        if ui.button("Copy Command").clicked() {
-                            ui.output_mut(|o| o.copied_text = preview);
-                            self.set_toast("Command copied to clipboard.");
-                        }
-                        if let Some((msg, _)) = &self.toast {
-                            ui.label(RichText::new(msg).size(11.5).color(theme::GREEN));
+                        if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy full command")
+                            .clicked()
+                        {
+                            ui.output_mut(|o| o.copied_text = preview.clone());
+                            self.toast("Command copied to clipboard.");
                         }
                     });
                 });
             });
 
-        // Left Sidebar (LM Studio style navigation)
+        // ---- sidebar ----------------------------------------------------------------
         egui::SidePanel::left("sidebar")
             .resizable(false)
-            .exact_width(188.0)
+            .exact_width(208.0)
             .frame(
                 Frame::none()
                     .fill(theme::BG_SIDEBAR)
@@ -256,34 +482,56 @@ impl eframe::App for BasaltStudioApp {
             .show(ctx, |ui| {
                 ui.label(RichText::new("CONTROL").size(10.5).strong().color(theme::TEXT_MUTED));
                 ui.add_space(4.0);
-                nav_item(ui, &mut self.tab, Tab::Dashboard, "Dashboard");
-                nav_item(ui, &mut self.tab, Tab::Models, "Models (.basalt)");
-                nav_item(ui, &mut self.tab, Tab::Logs, &format!("Console Logs ({})", self.logs.len()));
+                w::nav_item(ui, &mut self.tab, Tab::Dashboard, egui_phosphor::regular::GAUGE, "Dashboard");
+                w::nav_item(ui, &mut self.tab, Tab::Chat, egui_phosphor::regular::CHAT_TEXT, "Chat");
+                w::nav_item(ui, &mut self.tab, Tab::Models, egui_phosphor::regular::CUBE, "Models (.basalt)");
+                w::nav_item(
+                    ui,
+                    &mut self.tab,
+                    Tab::Logs,
+                    egui_phosphor::regular::TERMINAL_WINDOW,
+                    &format!("Console Logs ({})", self.logs.len()),
+                );
 
                 ui.add_space(12.0);
                 ui.label(RichText::new("ENGINE").size(10.5).strong().color(theme::TEXT_MUTED));
                 ui.add_space(4.0);
-                nav_item(ui, &mut self.tab, Tab::ContextKv, "Context & KV Cache");
-                nav_item(ui, &mut self.tab, Tab::DraftingPerf, "Drafting & Prefill");
-                nav_item(ui, &mut self.tab, Tab::MemoryCache, "Memory & Experts");
-                nav_item(ui, &mut self.tab, Tab::Sampling, "Sampling & Thinking");
-                nav_item(ui, &mut self.tab, Tab::GpuExtra, "GPUs & Advanced");
+                w::nav_item(ui, &mut self.tab, Tab::ContextKv, egui_phosphor::regular::ARROWS_OUT, "Context & KV Cache");
+                w::nav_item(ui, &mut self.tab, Tab::DraftingPerf, egui_phosphor::regular::LIGHTNING, "Drafting & Prefill");
+                w::nav_item(ui, &mut self.tab, Tab::MemoryCache, egui_phosphor::regular::DATABASE, "Memory & Experts");
+                w::nav_item(ui, &mut self.tab, Tab::Sampling, egui_phosphor::regular::SLIDERS_HORIZONTAL, "Sampling & Thinking");
+                w::nav_item(ui, &mut self.tab, Tab::GpuExtra, egui_phosphor::regular::CPU, "GPUs & Advanced");
 
                 ui.add_space(12.0);
                 ui.label(RichText::new("SERVER").size(10.5).strong().color(theme::TEXT_MUTED));
                 ui.add_space(4.0);
-                nav_item(ui, &mut self.tab, Tab::ServerApi, "Server & API");
-                nav_item(ui, &mut self.tab, Tab::Profiles, "Presets & Export");
+                w::nav_item(ui, &mut self.tab, Tab::ServerApi, egui_phosphor::regular::GLOBE, "Server & API");
+                w::nav_item(ui, &mut self.tab, Tab::Profiles, egui_phosphor::regular::BOOKMARK_SIMPLE, "Presets & Export");
+
+                ui.add_space(12.0);
+                ui.label(RichText::new("SYSTEM").size(10.5).strong().color(theme::TEXT_MUTED));
+                ui.add_space(4.0);
+                w::nav_item(ui, &mut self.tab, Tab::System, egui_phosphor::regular::PULSE, "System Monitor");
+                w::nav_item(ui, &mut self.tab, Tab::Settings, egui_phosphor::regular::GEAR, "Settings");
 
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    ui.add_space(6.0);
                     ui.label(
                         RichText::new("Rust Native • Zero WebView")
                             .size(10.0)
                             .color(theme::TEXT_MUTED),
                     );
+                    if let Some(up) = self.pm.uptime() {
+                        ui.label(
+                            RichText::new(format!("up {}", hardware::format_uptime(up)))
+                                .size(10.5)
+                                .monospace()
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                    }
                     if let Some(pid) = self.pm.pid {
                         ui.label(
-                            RichText::new(format!("PID: {}", pid))
+                            RichText::new(format!("PID: {pid}"))
                                 .size(10.5)
                                 .monospace()
                                 .color(theme::GREEN),
@@ -292,821 +540,103 @@ impl eframe::App for BasaltStudioApp {
                 });
             });
 
-        // Main Content Area
+        // ---- central content ----------------------------------------------------------
         egui::CentralPanel::default()
             .frame(Frame::none().fill(theme::BG_ROOT).inner_margin(Margin::same(18.0)))
-            .show(ctx, |ui| {
-                ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-                    match self.tab {
-                        Tab::Dashboard => self.ui_dashboard(ui),
-                        Tab::Models => self.ui_models(ui),
-                        Tab::ContextKv => self.ui_context_kv(ui),
-                        Tab::DraftingPerf => self.ui_drafting_perf(ui),
-                        Tab::MemoryCache => self.ui_memory_cache(ui),
-                        Tab::ServerApi => self.ui_server_api(ui),
-                        Tab::Sampling => self.ui_sampling(ui),
-                        Tab::GpuExtra => self.ui_gpu_extra(ui),
-                        Tab::Logs => self.ui_logs(ui),
-                        Tab::Profiles => self.ui_profiles(ui),
-                    }
-                });
-            });
-    }
-}
-
-impl BasaltStudioApp {
-    fn ui_dashboard(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Basalt Server Overview").size(20.0).strong().color(theme::TEXT_PRIMARY));
-        ui.label(RichText::new("Lightweight native Rust launcher and configurator for the Basalt LLM engine.").size(12.5).color(theme::TEXT_MUTED));
-        ui.add_space(12.0);
-
-        ui.columns(4, |cols| {
-            stat_card(&mut cols[0], "CONTEXT", &format_context_short(self.store.active_config.max_context), &format!("{} tokens", self.store.active_config.max_context));
-            stat_card(&mut cols[1], "KV CACHE", &self.store.active_config.kv, if self.store.active_config.kv_resident > 0 { "Streaming RAM" } else { "VRAM resident" });
-            stat_card(&mut cols[2], "SPEC DRAFT", &self.store.active_config.spec.to_string(), "tokens / window");
-            stat_card(&mut cols[3], "PORT / HOST", &self.store.active_config.port.to_string(), &self.store.active_config.host);
-        });
-        ui.add_space(10.0);
-
-        Self::card(ui, "Paths & Startup", Some("Configure your Basalt directory and model file"), |ui| {
-            let mut changed = false;
-            Self::kv_row(ui, "Basalt Directory", "Folder containing bin/basalt (bin\\basalt.exe on Windows)", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.basalt_dir).desired_width(420.0)).changed();
-                if ui.button("Browse...").clicked() {
-                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                        self.store.active_config.basalt_dir = folder.to_string_lossy().to_string();
-                        changed = true;
-                    }
+            .show(ctx, |ui| match self.tab {
+                Tab::Chat => self.ui_chat(ui),
+                Tab::Logs => self.ui_logs(ui),
+                _ => {
+                    ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        match self.tab {
+                            Tab::Dashboard => self.ui_dashboard(ui),
+                            Tab::Models => self.ui_models(ui),
+                            Tab::ContextKv => self.ui_context_kv(ui),
+                            Tab::DraftingPerf => self.ui_drafting_perf(ui),
+                            Tab::MemoryCache => self.ui_memory_cache(ui),
+                            Tab::ServerApi => self.ui_server_api(ui),
+                            Tab::Sampling => self.ui_sampling(ui),
+                            Tab::GpuExtra => self.ui_gpu_extra(ui),
+                            Tab::Profiles => self.ui_profiles(ui),
+                            Tab::System => self.ui_system(ui),
+                            Tab::Settings => self.ui_app_settings(ui),
+                            Tab::Chat | Tab::Logs => unreachable!(),
+                        }
+                    });
                 }
             });
-            Self::kv_row(ui, "Model File (.basalt)", "Active model path", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.model_path).desired_width(420.0)).changed();
-                if ui.button("Browse...").clicked() {
-                    if let Some(file) = rfd::FileDialog::new().add_filter("Basalt Model", &["basalt"]).pick_file() {
-                        self.store.active_config.model_path = file.to_string_lossy().to_string();
-                        changed = true;
-                    }
+
+        // ---- modal --------------------------------------------------------------------
+        if let Some(action) = self.modal.clone() {
+            let body = self.modal_body(&action);
+            match w::render_confirm(ctx, &action, &body) {
+                ConfirmResult::Confirmed => {
+                    self.modal = None;
+                    self.run_confirm(&action);
                 }
-            });
-            Self::kv_row(ui, "Python Sync (uv sync)", "Disable for faster startup if .venv is already synced", |ui| {
-                changed |= ui.checkbox(&mut self.store.active_config.run_uv_sync, "Run `uv sync` before starting Basalt").changed();
-            });
-            if changed {
-                self.dirty = true;
+                ConfirmResult::Cancelled => self.modal = None,
+                ConfirmResult::Open => {}
             }
-        });
-
-        let exe_ok = self.store.active_config.basalt_exe_path().exists();
-        let model_ok = Path::new(self.store.active_config.model_path.trim()).exists();
-        let exe_name = self
-            .store
-            .active_config
-            .basalt_exe_path()
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("basalt")
-            .to_string();
-        Self::card(ui, "Preflight Check & Endpoint", None, |ui| {
-            ui.horizontal(|ui| {
-                let (c1, t1) = if exe_ok {
-                    (theme::GREEN, format!("OK  {} found", exe_name))
-                } else {
-                    (theme::RED, format!("MISSING  {}", exe_name))
-                };
-                let (c2, t2) = if model_ok { (theme::GREEN, "OK  .basalt model found") } else { (theme::RED, "MISSING  .basalt model") };
-                badge(ui, &t1, c1.gamma_multiply(0.15), c1);
-                badge(ui, &t2, c2.gamma_multiply(0.15), c2);
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("OpenAI Base URL:").color(theme::TEXT_MUTED));
-                ui.label(RichText::new(format!("{}/v1", self.store.active_config.local_url())).monospace().color(theme::TEXT_PRIMARY));
-                if ui.button("Copy").clicked() {
-                    ui.output_mut(|o| o.copied_text = format!("{}/v1", self.store.active_config.local_url()));
-                    self.set_toast("Base URL /v1 copied.");
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Health Check:").color(theme::TEXT_MUTED));
-                let h_txt = if self.pm.health_loaded {
-                    "Loaded (Ready to serve)"
-                } else if self.pm.is_busy() {
-                    "Loading model onto GPU..."
-                } else {
-                    "Not running"
-                };
-                ui.label(RichText::new(h_txt).color(if self.pm.health_loaded { theme::GREEN } else { theme::TEXT_SECONDARY }));
-            });
-            if !self.pm.health_raw.is_empty() {
-                ui.label(RichText::new(&self.pm.health_raw).monospace().size(11.0).color(theme::TEXT_MUTED));
-            }
-        });
-
-        Self::card(ui, "Generated Command Line", Some("Updates live as you change any option"), |ui| {
-            let cmd = self.store.active_config.build_command_preview();
-            Frame::none()
-                .fill(theme::BG_INPUT)
-                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                .rounding(Rounding::same(6.0))
-                .inner_margin(Margin::same(10.0))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(&cmd).monospace().size(11.5).color(theme::TEXT_PRIMARY));
-                });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.button("Copy Command").clicked() {
-                    ui.output_mut(|o| o.copied_text = cmd);
-                    self.set_toast("Command copied.");
-                }
-                if ui.button("Reset to defaults").clicked() {
-                    self.store.active_config = BasaltConfig::default_generic();
-                    self.dirty = true;
-                    self.set_toast("Reset to default configuration.");
-                }
-            });
-        });
-    }
-
-    fn ui_models(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Models (.basalt)").size(20.0).strong().color(theme::TEXT_PRIMARY));
-        ui.label(RichText::new("Scan your models directory and switch between .basalt packs.").size(12.5).color(theme::TEXT_MUTED));
-        ui.add_space(12.0);
-
-        Self::card(ui, "Models Directory", None, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.store.models_dir).desired_width(420.0));
-                if ui.button("Browse Folder").clicked() {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        self.store.models_dir = dir.to_string_lossy().to_string();
-                        self.models = scan_models_dir(&self.store.models_dir);
-                        self.dirty = true;
-                    }
-                }
-                if ui.button("Rescan").clicked() {
-                    self.models = scan_models_dir(&self.store.models_dir);
-                    self.set_toast(format!("Found {} model(s).", self.models.len()));
-                }
-            });
-        });
-
-        Self::card(ui, "Active Model & Alias", None, |ui| {
-            Self::kv_row(ui, "Current Path", "", |ui| {
-                if ui.add(egui::TextEdit::singleline(&mut self.store.active_config.model_path).desired_width(460.0)).changed() {
-                    self.dirty = true;
-                }
-            });
-            Self::kv_row(ui, "API Alias (--alias)", "Leave empty to use the model's built-in name", |ui| {
-                if ui.add(egui::TextEdit::singleline(&mut self.store.active_config.alias).desired_width(240.0)).changed() {
-                    self.dirty = true;
-                }
-            });
-        });
-
-        Self::card(ui, &format!("Discovered Models ({})", self.models.len()), None, |ui| {
-            if self.models.is_empty() {
-                ui.label(RichText::new("No .basalt files found in this directory.").color(theme::TEXT_MUTED));
-            } else {
-                let mut selected_path: Option<String> = None;
-                for m in &self.models {
-                    let is_active = self.store.active_config.model_path.eq_ignore_ascii_case(&m.path);
-                    Frame::none()
-                        .fill(if is_active { theme::ACCENT.gamma_multiply(0.18) } else { theme::BG_CARD_ALT })
-                        .stroke(Stroke::new(1.0_f32, if is_active { theme::ACCENT } else { theme::BORDER }))
-                        .rounding(Rounding::same(8.0))
-                        .inner_margin(Margin::symmetric(12.0, 10.0))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new(&m.name).strong().size(13.5).color(theme::TEXT_PRIMARY));
-                                    ui.label(RichText::new(format!("{}  •  {}", format_bytes(m.size_bytes), m.path)).size(11.0).color(theme::TEXT_MUTED));
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if is_active {
-                                        badge(ui, "SELECTED", theme::GREEN.gamma_multiply(0.18), theme::GREEN);
-                                    } else if ui.button("Select Model").clicked() {
-                                        selected_path = Some(m.path.clone());
-                                    }
-                                });
-                            });
-                        });
-                    ui.add_space(6.0);
-                }
-                if let Some(p) = selected_path {
-                    self.store.active_config.model_path = p;
-                    self.dirty = true;
-                    self.set_toast("Model updated.");
-                }
-            }
-        });
-    }
-
-    fn ui_context_kv(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Context & KV Cache").size(20.0).strong().color(theme::TEXT_PRIMARY));
-        ui.label(RichText::new("Configure context length, KV quantization format, pooling, and RoPE/YaRN scaling.").size(12.5).color(theme::TEXT_MUTED));
-        ui.add_space(12.0);
-
-        let mut changed = false;
-        Self::card(ui, "Context Length (--max-context)", Some("Pick a preset or drag to an exact token count"), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let presets: &[(u32, &str)] = &[
-                    (8_192, "8K"),
-                    (16_384, "16K"),
-                    (32_768, "32K"),
-                    (65_536, "64K"),
-                    (131_072, "128K"),
-                    (262_144, "256K"),
-                    (524_288, "512K"),
-                    (1_048_576, "1M"),
-                ];
-                for &(val, label) in presets {
-                    let active = self.store.active_config.max_context == val;
-                    let btn = egui::Button::new(RichText::new(label).color(if active { Color32::WHITE } else { theme::TEXT_PRIMARY }))
-                        .fill(if active { theme::ACCENT } else { theme::BG_CARD_ALT });
-                    if ui.add(btn).clicked() {
-                        self.store.active_config.max_context = val;
-                        changed = true;
-                    }
-                }
-            });
-            ui.add_space(8.0);
-            Self::kv_row(ui, "Max Context (tokens)", "Model maximum (Qwen4: 1,048,576)", |ui| {
-                changed |= ui.add(egui::Slider::new(&mut self.store.active_config.max_context, 2048..=1_048_576).logarithmic(true)).changed();
-            });
-            Self::kv_row(ui, "KV Format (--kv)", "int8 is recommended for Qwen4-35B-A3B", |ui| {
-                egui::ComboBox::from_id_salt("kv_format")
-                    .selected_text(&self.store.active_config.kv)
-                    .show_ui(ui, |ui| {
-                        for opt in ["int8", "fp16", "nvfp4", "k8v4", "k8v5", "fp8", "f32"] {
-                            changed |= ui.selectable_value(&mut self.store.active_config.kv, opt.to_string(), opt).changed();
-                        }
-                    });
-            });
-            Self::kv_row(ui, "KV Resident (--kv-resident)", "0 = all in VRAM (min 20,480 when enabled)", |ui| {
-                changed |= ui.add(egui::DragValue::new(&mut self.store.active_config.kv_resident).speed(1024)).changed();
-            });
-            Self::kv_row(ui, "KV Pool (--kv-pool)", "Empty, true, full, or token count", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.kv_pool).desired_width(180.0)).changed();
-            });
-            Self::kv_row(ui, "Max Running Slots (--max-running)", "Concurrent request slots (1..64)", |ui| {
-                changed |= ui.add(egui::Slider::new(&mut self.store.active_config.max_running, 1..=64)).changed();
-            });
-        });
-
-        Self::card(ui, "RoPE & YaRN Scaling", Some("For extending context beyond the trained limit (Flash-Next / Qwen3.8-27B)"), |ui| {
-            Self::kv_row(ui, "RoPE Scaling (--rope-scaling)", "", |ui| {
-                let current = if self.store.active_config.rope_scaling.is_empty() { "default" } else { &self.store.active_config.rope_scaling };
-                egui::ComboBox::from_id_salt("rope_scaling")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for opt in ["", "none", "linear", "yarn"] {
-                            let lbl = if opt.is_empty() { "default" } else { opt };
-                            changed |= ui.selectable_value(&mut self.store.active_config.rope_scaling, opt.to_string(), lbl).changed();
-                        }
-                    });
-            });
-            Self::kv_row(ui, "RoPE Scale (--rope-scale)", "e.g., 2.0 or 4.0", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.rope_scale).desired_width(140.0)).changed();
-            });
-            Self::kv_row(ui, "RoPE Freq Base / Scale", "Leave empty for model defaults", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.rope_freq_base).hint_text("base").desired_width(100.0)).changed();
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.rope_freq_scale).hint_text("scale").desired_width(100.0)).changed();
-            });
-            Self::kv_row(ui, "YaRN Orig Ctx / Ext / Attn", "", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.yarn_orig_ctx).hint_text("orig-ctx").desired_width(85.0)).changed();
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.yarn_ext_factor).hint_text("ext").desired_width(70.0)).changed();
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.yarn_attn_factor).hint_text("attn").desired_width(70.0)).changed();
-            });
-            Self::kv_row(ui, "YaRN Beta Fast / Slow", "", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.yarn_beta_fast).hint_text("fast (32)").desired_width(90.0)).changed();
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.yarn_beta_slow).hint_text("slow (1)").desired_width(90.0)).changed();
-            });
-        });
-
-        if changed {
-            self.dirty = true;
         }
-    }
 
-    fn ui_drafting_perf(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Drafting & Prefill").size(20.0).strong().color(theme::TEXT_PRIMARY));
-        ui.label(RichText::new("Tune speculative decoding and prompt processing speed.").size(12.5).color(theme::TEXT_MUTED));
-        ui.add_space(12.0);
+        // ---- toasts ----------------------------------------------------------------------
+        w::render_toasts(ctx, &self.toasts);
 
-        let mut changed = false;
-        Self::card(ui, "Speculative Decoding", None, |ui| {
-            Self::kv_row(ui, "Spec Window (--spec)", "0 or 1 disables drafting. Qwen4 default: 8", |ui| {
-                changed |= ui.add(egui::Slider::new(&mut self.store.active_config.spec, 0..=16)).changed();
-            });
-            Self::kv_row(ui, "Drafter (--drafter)", "Qwen4: dmtp / dflash2 / mtp", |ui| {
-                let current = if self.store.active_config.drafter.is_empty() { "default" } else { &self.store.active_config.drafter };
-                egui::ComboBox::from_id_salt("drafter")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for opt in ["", "dmtp", "dflash2", "mtp"] {
-                            let lbl = if opt.is_empty() { "default" } else { opt };
-                            changed |= ui.selectable_value(&mut self.store.active_config.drafter, opt.to_string(), lbl).changed();
-                        }
-                    });
-            });
-            Self::kv_row(ui, "Suffix Draft (--suffix-draft)", "0 disables prompt lookup. Default: 3", |ui| {
-                changed |= ui.add(egui::Slider::new(&mut self.store.active_config.suffix_draft, 0..=16)).changed();
-            });
-            Self::kv_row(ui, "MTP Max T / Window", "Leave empty for default", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.mtp_max_t).hint_text("max-t").desired_width(90.0)).changed();
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.mtp_window).hint_text("window (32768)").desired_width(110.0)).changed();
-            });
-            Self::kv_row(ui, "Relaxed Drafting", "Changes output (true or 0..1)", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.relaxed_drafting).desired_width(120.0)).changed();
-            });
-            Self::kv_row(ui, "Route Tail Skip / Prior", "Lossy routing options for MoE models", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.route_tail_skip).hint_text("tail-skip").desired_width(100.0)).changed();
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.route_prior).hint_text("prior").desired_width(100.0)).changed();
-            });
-        });
-
-        Self::card(ui, "Prompt Processing (Prefill)", None, |ui| {
-            Self::kv_row(ui, "Prefill (--prefill)", "auto, auto:8192, auto:16384, or token count", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.prefill).desired_width(160.0)).changed();
-            });
-            Self::kv_row(ui, "Prefill CPU Share", "0.0 to 1.0 (default 0.6)", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.prefill_cpu_share).desired_width(120.0)).changed();
-            });
-            Self::kv_row(ui, "Short Read (--short-read)", "Default 64 (0 = off)", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.short_read).desired_width(120.0)).changed();
-            });
-            Self::kv_row(ui, "No Prompt Skip", "DeepSeek only", |ui| {
-                changed |= ui.checkbox(&mut self.store.active_config.no_prompt_skip, "Disable prompt-skip").changed();
-            });
-        });
-
-        if changed {
-            self.dirty = true;
-        }
-    }
-
-    fn ui_memory_cache(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Memory, Expert Cache & Conversation Cache").size(20.0).strong().color(theme::TEXT_PRIMARY));
-        ui.label(RichText::new("Control VRAM/RAM reserves, expert placement, and prompt/conversation caching.").size(12.5).color(theme::TEXT_MUTED));
-        ui.add_space(12.0);
-
-        let mut changed = false;
-        Self::card(ui, "VRAM & RAM Reserve", None, |ui| {
-            Self::kv_row(ui, "VRAM Reserve (MiB)", "Empty = auto (Windows Qwen4: 700)", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.vram_reserve_mib).desired_width(140.0)).changed();
-            });
-            Self::kv_row(ui, "RAM Reserve (MiB)", "Free RAM kept for OS (default 2048)", |ui| {
-                changed |= ui.add(egui::DragValue::new(&mut self.store.active_config.ram_reserve_mib).speed(128)).changed();
-            });
-            Self::kv_row(ui, "Expert Cache (--expert-cache)", "auto or number of experts kept in VRAM", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.expert_cache).desired_width(140.0)).changed();
-            });
-            Self::kv_row(ui, "Resident Experts / Mmap", "Flash-Next only", |ui| {
-                changed |= ui.checkbox(&mut self.store.active_config.resident_experts, "resident-experts").changed();
-                changed |= ui.checkbox(&mut self.store.active_config.mmap_experts, "mmap-experts").changed();
-            });
-            Self::kv_row(ui, "Resident Budget (GiB)", "Max GiB of experts in RAM", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.resident_budget_gib).desired_width(120.0)).changed();
-            });
-            Self::kv_row(ui, "PLE IO (--ple-io)", "Qwen4/DeepSeek/Hy4: direct or ram", |ui| {
-                let current = if self.store.active_config.ple_io.is_empty() { "default" } else { &self.store.active_config.ple_io };
-                egui::ComboBox::from_id_salt("ple_io")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for opt in ["", "direct", "ram"] {
-                            let lbl = if opt.is_empty() { "default" } else { opt };
-                            changed |= ui.selectable_value(&mut self.store.active_config.ple_io, opt.to_string(), lbl).changed();
-                        }
-                    });
-            });
-            Self::kv_row(ui, "PLE Row Cache / Inflight", "", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.ple_row_cache).hint_text("1048576").desired_width(100.0)).changed();
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.ple_inflight).hint_text("256").desired_width(80.0)).changed();
-            });
-        });
-
-        Self::card(ui, "Conversation & Prompt Cache", None, |ui| {
-            Self::kv_row(ui, "Prompt Cache Checkpoints", "Default: 6 (0 = off)", |ui| {
-                changed |= ui.add(egui::Slider::new(&mut self.store.active_config.prompt_cache, 0..=32)).changed();
-            });
-            Self::kv_row(ui, "Checkpoint Pool (MiB)", "Empty = 4096", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.checkpoint_pool_mib).desired_width(120.0)).changed();
-            });
-            Self::kv_row(ui, "Conv Cache RAM (MiB)", "0 = off", |ui| {
-                changed |= ui.add(egui::DragValue::new(&mut self.store.active_config.conversation_cache_mib).speed(256)).changed();
-            });
-            Self::kv_row(ui, "Conv Cache Slots / Eviction", "", |ui| {
-                changed |= ui.add(egui::DragValue::new(&mut self.store.active_config.conversation_cache_slots)).changed();
-                egui::ComboBox::from_id_salt("evict")
-                    .selected_text(&self.store.active_config.conversation_cache_eviction)
-                    .show_ui(ui, |ui| {
-                        for opt in ["lru", "value"] {
-                            changed |= ui.selectable_value(&mut self.store.active_config.conversation_cache_eviction, opt.to_string(), opt).changed();
-                        }
-                    });
-            });
-            Self::kv_row(ui, "Conv Cache Disk (MiB)", "0 = off", |ui| {
-                changed |= ui.add(egui::DragValue::new(&mut self.store.active_config.conversation_cache_disk_mib).speed(512)).changed();
-            });
-            Self::kv_row(ui, "Disk Cache Folder", "Leave empty for default", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.conversation_cache_dir).desired_width(300.0)).changed();
-            });
-        });
-
-        if changed {
-            self.dirty = true;
-        }
-    }
-
-    fn ui_server_api(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Server, Network & Vision").size(20.0).strong().color(theme::TEXT_PRIMARY));
-        ui.label(RichText::new("Configure LAN binding, API key, CORS, Vision encoder, and server behavior.").size(12.5).color(theme::TEXT_MUTED));
-        ui.add_space(12.0);
-
-        let mut changed = false;
-        Self::card(ui, "Network & Security", None, |ui| {
-            Self::kv_row(ui, "Host (--host)", "0.0.0.0 for LAN, 127.0.0.1 for local only", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.host).desired_width(180.0)).changed();
-            });
-            Self::kv_row(ui, "Port (--port)", "HTTP API port", |ui| {
-                changed |= ui.add(egui::DragValue::new(&mut self.store.active_config.port).range(1..=65535)).changed();
-            });
-            Self::kv_row(ui, "API Key (--api-key)", "Required when binding to 0.0.0.0", |ui| {
-                let edit = egui::TextEdit::singleline(&mut self.store.active_config.api_key)
-                    .password(!self.show_api_key)
-                    .desired_width(220.0);
-                changed |= ui.add(edit).changed();
-                ui.checkbox(&mut self.show_api_key, "Show");
-            });
-            Self::kv_row(ui, "API Key File (--api-key-file)", "Takes precedence over --api-key if set", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.api_key_file).desired_width(300.0)).changed();
-            });
-            Self::kv_row(ui, "Dedicated Web UI (host / port)", "Separate web UI from API port", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.web_host).hint_text("127.0.0.1").desired_width(110.0)).changed();
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.web_port).hint_text("port").desired_width(80.0)).changed();
-            });
-            Self::kv_row(ui, "Allowed Hosts (CSV)", "e.g., * or mypc.local", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.allowed_hosts).desired_width(260.0)).changed();
-            });
-            Self::kv_row(ui, "CORS Origins (CSV)", "e.g., http://localhost:3000", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.cors_origins).desired_width(260.0)).changed();
-            });
-        });
-
-        Self::card(ui, "Server Behavior", None, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                changed |= ui.checkbox(&mut self.store.active_config.grammar, "Grammar / Tool JSON").changed();
-                changed |= ui.checkbox(&mut self.store.active_config.gbnf_grammar, "GBNF Grammar").changed();
-                changed |= ui.checkbox(&mut self.store.active_config.more_samplers, "More Samplers").changed();
-                changed |= ui.checkbox(&mut self.store.active_config.fit_max_tokens, "Fit Max Tokens").changed();
-                changed |= ui.checkbox(&mut self.store.active_config.lazy, "Lazy Load").changed();
-                changed |= ui.checkbox(&mut self.store.active_config.open_browser, "Auto-open Web UI").changed();
-                changed |= ui.checkbox(&mut self.store.active_config.debug, "Debug Logs").changed();
-                changed |= ui.checkbox(&mut self.store.active_config.request_lines, "Echo Request Lines").changed();
-            });
-            ui.add_space(6.0);
-            Self::kv_row(ui, "Script Filter", "", |ui| {
-                egui::ComboBox::from_id_salt("script_filter")
-                    .selected_text(&self.store.active_config.script_filter)
-                    .show_ui(ui, |ui| {
-                        for opt in ["off", "auto", "ban-cjk", "ban-latin"] {
-                            changed |= ui.selectable_value(&mut self.store.active_config.script_filter, opt.to_string(), opt).changed();
-                        }
-                    });
-            });
-            Self::kv_row(ui, "Max Payload (MiB) / Stall (s)", "", |ui| {
-                changed |= ui.add(egui::DragValue::new(&mut self.store.active_config.max_payload_mib).suffix(" MiB")).changed();
-                changed |= ui.add(egui::DragValue::new(&mut self.store.active_config.stall_seconds).suffix(" s")).changed();
-            });
-            Self::kv_row(ui, "Idle Unload (seconds)", "Empty = never unload", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.idle_unload).desired_width(120.0)).changed();
-            });
-        });
-
-        Self::card(ui, "Vision (Images & Video)", Some("Image & video input — needs a model with a vision projector"), |ui| {
-            Self::kv_row(ui, "Mode (--vision)", "off, dynamic (in-engine), cpu, or a GPU number (sidecar)", |ui| {
-                egui::ComboBox::from_id_salt("vision")
-                    .selected_text(&self.store.active_config.vision)
-                    .show_ui(ui, |ui| {
-                        for opt in ["off", "dynamic", "cpu", "0", "1"] {
-                            changed |= ui.selectable_value(&mut self.store.active_config.vision, opt.to_string(), opt).changed();
-                        }
-                    });
-                changed |= ui.checkbox(&mut self.store.active_config.media_cache, "media-cache").changed();
-            });
-            Self::kv_row(ui, "Vision Exe (--vision-exe)", "Custom basalt-vision path for a cpu/GPU sidecar", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.vision_exe).desired_width(280.0)).changed();
-            });
-            Self::kv_row(ui, "Video Max Tokens", "64..262144 (default 8192)", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.video_max_tokens).desired_width(120.0)).changed();
-            });
-            Self::kv_row(ui, "Image URL Hosts (--image-url-host)", "CSV, e.g. images.example.com — hosts allowed to fetch images from", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.image_url_hosts).desired_width(280.0)).changed();
-            });
-            Self::kv_row(ui, "Image Folders (--image-dir)", "CSV local folders allowed as image input", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.image_dirs).desired_width(280.0)).changed();
-            });
-        });
-
-        if changed {
-            self.dirty = true;
-        }
-    }
-
-    fn ui_sampling(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Sampling & Thinking Defaults").size(20.0).strong().color(theme::TEXT_PRIMARY));
-        ui.label(RichText::new("Defaults for requests that omit these fields. Empty = model defaults.").size(12.5).color(theme::TEXT_MUTED));
-        ui.add_space(12.0);
-
-        let mut changed = false;
-        Self::card(ui, "Sampling", None, |ui| {
-            Self::kv_row(ui, "Temperature / Top P / Top K", "", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.temperature).hint_text("temp").desired_width(80.0)).changed();
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.top_p).hint_text("top_p").desired_width(80.0)).changed();
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.top_k).hint_text("top_k").desired_width(80.0)).changed();
-            });
-            Self::kv_row(ui, "Min P / Seed", "", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.min_p).hint_text("min_p").desired_width(80.0)).changed();
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.seed).hint_text("seed").desired_width(100.0)).changed();
-            });
-            Self::kv_row(ui, "Rep / Pres / Freq Penalty", "", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.repetition_penalty).hint_text("rep").desired_width(80.0)).changed();
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.presence_penalty).hint_text("pres").desired_width(80.0)).changed();
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.frequency_penalty).hint_text("freq").desired_width(80.0)).changed();
-            });
-            Self::kv_row(ui, "Penalty Last N", "0..4096", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.penalty_last_n).desired_width(100.0)).changed();
-            });
-        });
-
-        Self::card(ui, "Reasoning / Thinking", None, |ui| {
-            Self::kv_row(ui, "Reasoning Effort", "", |ui| {
-                let current = if self.store.active_config.reasoning_effort.is_empty() { "default" } else { &self.store.active_config.reasoning_effort };
-                egui::ComboBox::from_id_salt("reasoning_effort")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for opt in ["", "none", "low", "medium", "high", "xhigh", "max"] {
-                            let lbl = if opt.is_empty() { "default" } else { opt };
-                            changed |= ui.selectable_value(&mut self.store.active_config.reasoning_effort, opt.to_string(), lbl).changed();
-                        }
-                    });
-            });
-            Self::kv_row(ui, "Thinking Temperature", "", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.thinking_temperature).desired_width(120.0)).changed();
-            });
-            Self::kv_row(ui, "Reasoning Budget Tokens", "0 = unlimited", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.reasoning_budget_tokens).desired_width(120.0)).changed();
-            });
-            Self::kv_row(ui, "Thinking Loop Tokens", "Default 256 (0 = off)", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.thinking_loop_tokens).desired_width(120.0)).changed();
-            });
-            Self::kv_row(ui, "Answer Room", "auto or fixed token reserve", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.answer_room).desired_width(120.0)).changed();
-            });
-        });
-
-        if changed {
-            self.dirty = true;
-        }
-    }
-
-    fn ui_gpu_extra(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Multi-GPU & Advanced Flags").size(20.0).strong().color(theme::TEXT_PRIMARY));
-        ui.label(RichText::new("Configure multiple GPUs and append any arbitrary basalt.exe CLI flags.").size(12.5).color(theme::TEXT_MUTED));
-        ui.add_space(12.0);
-
-        let mut changed = false;
-        Self::card(ui, "GPU Configuration", None, |ui| {
-            Self::kv_row(ui, "GPU (--gpu)", "Empty = GPU 0. e.g., 0,1 or all", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.gpu).desired_width(160.0)).changed();
-            });
-            Self::kv_row(ui, "GPU Mode (--gpu-mode)", "Required when using 2+ GPUs", |ui| {
-                let current = if self.store.active_config.gpu_mode.is_empty() { "default" } else { &self.store.active_config.gpu_mode };
-                egui::ComboBox::from_id_salt("gpu_mode")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for opt in ["", "peer", "split", "pool"] {
-                            let lbl = if opt.is_empty() { "default" } else { opt };
-                            changed |= ui.selectable_value(&mut self.store.active_config.gpu_mode, opt.to_string(), lbl).changed();
-                        }
-                    });
-            });
-            Self::kv_row(ui, "GPU Share (--gpu-share)", "e.g., 3,1", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.gpu_share).desired_width(140.0)).changed();
-            });
-            Self::kv_row(ui, "Peer Reserve (MiB)", "Default 600", |ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.peer_reserve_mib).desired_width(120.0)).changed();
-            });
-        });
-
-        Self::card(ui, "Extra CLI Flags", Some("Pass any additional basalt.exe serve flags separated by spaces"), |ui| {
-            changed |= ui.add(
-                egui::TextEdit::multiline(&mut self.store.active_config.extra_args)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(4)
-                    .hint_text("--control-vector path.gguf --adapt-every 2 ..."),
+        // ---- repaint policy ----------------------------------------------------------------
+        let animating = self.chat.streaming
+            || self.modal.is_some()
+            || matches!(
+                self.pm.state,
+                ServerState::Running | ServerState::Starting | ServerState::SyncingPython | ServerState::Stopping
             )
-            .changed();
-        });
-
-        if changed {
-            self.dirty = true;
-        }
-    }
-
-    fn ui_logs(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Console Logs").size(20.0).strong().color(theme::TEXT_PRIMARY));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Clear Logs").clicked() {
-                    self.logs.clear();
-                }
-                if ui.button("Copy All").clicked() {
-                    let all: String = self.logs.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
-                    ui.output_mut(|o| o.copied_text = all);
-                    self.set_toast("All logs copied.");
-                }
-                ui.checkbox(&mut self.log_auto_scroll, "Auto-scroll");
-                ui.add(egui::TextEdit::singleline(&mut self.log_filter).hint_text("Filter logs...").desired_width(160.0));
-            });
-        });
-        ui.add_space(8.0);
-
-        let filter = self.log_filter.to_lowercase();
-        Frame::none()
-            .fill(theme::BG_INPUT)
-            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-            .rounding(Rounding::same(8.0))
-            .inner_margin(Margin::same(10.0))
-            .show(ui, |ui| {
-                let height = (ui.available_height() - 10.0).max(320.0);
-                ScrollArea::vertical()
-                    .max_height(height)
-                    .stick_to_bottom(self.log_auto_scroll)
-                    .auto_shrink([false; 2])
-                    .show(ui, |ui| {
-                        for entry in &self.logs {
-                            if !filter.is_empty() && !entry.text.to_lowercase().contains(&filter) {
-                                continue;
-                            }
-                            let color = if entry.is_err {
-                                theme::RED
-                            } else if entry.text.starts_with("[Basalt Studio]") || entry.text.starts_with('>') {
-                                theme::ACCENT_HOVER
-                            } else {
-                                theme::TEXT_SECONDARY
-                            };
-                            ui.label(RichText::new(&entry.text).monospace().size(11.5).color(color));
-                        }
-                    });
-            });
-    }
-
-    fn ui_profiles(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Presets & Export").size(20.0).strong().color(theme::TEXT_PRIMARY));
-        ui.label(RichText::new("Save named configuration presets or export to .bat / basalt_config.json.").size(12.5).color(theme::TEXT_MUTED));
-        ui.add_space(12.0);
-
-        Self::card(ui, "Save Current Config as Preset", None, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.new_profile_name).hint_text("e.g., Qwen4 512K nvfp4...").desired_width(280.0));
-                if ui.button("Save Preset").clicked() {
-                    let name = self.new_profile_name.trim().to_string();
-                    if !name.is_empty() {
-                        self.store.profiles.push(SavedProfile {
-                            name,
-                            config: self.store.active_config.clone(),
-                        });
-                        self.new_profile_name.clear();
-                        self.save_store();
-                    }
-                }
-            });
-        });
-
-        Self::card(ui, "Saved Presets", None, |ui| {
-            let mut apply_idx: Option<usize> = None;
-            let mut remove_idx: Option<usize> = None;
-            for (i, p) in self.store.profiles.iter().enumerate() {
-                Frame::none()
-                    .fill(theme::BG_CARD_ALT)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(Margin::symmetric(12.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(&p.name).strong().color(theme::TEXT_PRIMARY));
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{}  •  ctx {}  •  kv {}  •  spec {}  •  port {}",
-                                        p.config.model_filename(),
-                                        format_context_short(p.config.max_context),
-                                        p.config.kv,
-                                        p.config.spec,
-                                        p.config.port
-                                    ))
-                                    .size(11.0)
-                                    .color(theme::TEXT_MUTED),
-                                );
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.button("Delete").clicked() {
-                                    remove_idx = Some(i);
-                                }
-                                if ui.button("Apply").clicked() {
-                                    apply_idx = Some(i);
-                                }
-                            });
-                        });
-                    });
-                ui.add_space(6.0);
-            }
-            if let Some(idx) = apply_idx {
-                self.store.active_config = self.store.profiles[idx].config.clone();
-                self.dirty = true;
-                self.set_toast(format!("Applied preset: {}", self.store.profiles[idx].name));
-            }
-            if let Some(idx) = remove_idx {
-                self.store.profiles.remove(idx);
-                self.save_store();
-            }
-        });
-
-        Self::card(ui, "Export Configuration", None, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Export .bat Script").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name("start_basalt_custom.bat")
-                        .add_filter("Windows Batch", &["bat"])
-                        .save_file()
-                    {
-                        match fs::write(&path, self.store.active_config.export_bat()) {
-                            Ok(()) => self.set_toast("Exported .bat script."),
-                            Err(e) => self.set_toast(format!("Export failed: {}", e)),
-                        }
-                    }
-                }
-                if ui.button("Export basalt_config.json (v2)").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name("basalt_config.json")
-                        .add_filter("JSON", &["json"])
-                        .save_file()
-                    {
-                        match fs::write(&path, self.store.active_config.export_basalt_json()) {
-                            Ok(()) => self.set_toast("Exported basalt_config.json."),
-                            Err(e) => self.set_toast(format!("Export failed: {}", e)),
-                        }
-                    }
-                }
-            });
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!("Auto-save file: {}", AppStore::config_path().display()))
-                    .size(11.0)
-                    .color(theme::TEXT_MUTED),
-            );
-        });
+            || !self.toasts.is_empty();
+        ctx.request_repaint_after(Duration::from_millis(if animating { 100 } else { 400 }));
     }
 }
 
-fn nav_item(ui: &mut egui::Ui, current: &mut Tab, target: Tab, label: &str) {
-    let active = *current == target;
-    let fill = if active { theme::ACCENT.gamma_multiply(0.22) } else { Color32::TRANSPARENT };
-    let stroke = if active { Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.65)) } else { Stroke::NONE };
-    let text_color = if active { Color32::WHITE } else { theme::TEXT_SECONDARY };
-    let btn = egui::Button::new(RichText::new(label).size(12.5).color(text_color))
-        .fill(fill)
-        .stroke(stroke)
-        .rounding(Rounding::same(7.0))
-        .min_size(Vec2::new(ui.available_width(), 30.0));
-    if ui.add(btn).clicked() {
-        *current = target;
-    }
-}
-
-fn badge(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
-    Frame::none()
-        .fill(bg)
+/// Header status pill with a pulsing dot while transitional.
+fn status_pill(ui: &mut egui::Ui, pm: &ProcessManager) {
+    let (label, color, pulse) = match &pm.state {
+        ServerState::Stopped => ("Stopped", theme::TEXT_MUTED, false),
+        ServerState::SyncingPython => ("Syncing uv…", theme::AMBER, true),
+        ServerState::Starting => ("Starting…", theme::AMBER, true),
+        ServerState::Running if !pm.health_loaded => ("Loading model…", theme::AMBER, true),
+        ServerState::Running => ("Running", theme::GREEN, false),
+        ServerState::Stopping => ("Stopping…", theme::TEXT_MUTED, true),
+        ServerState::Error(_) => ("Error", theme::RED, false),
+    };
+    let resp = Frame::none()
+        .fill(color.gamma_multiply(0.12))
+        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.45)))
         .rounding(Rounding::same(99.0))
-        .inner_margin(Margin::symmetric(9.0, 4.0))
+        .inner_margin(Margin::symmetric(10.0, 5.0))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).strong().color(fg));
-        });
-}
-
-fn stat_card(ui: &mut egui::Ui, title: &str, value: &str, sub: &str) {
-    Frame::none()
-        .fill(theme::BG_CARD)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(Margin::same(12.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(10.0).strong().color(theme::TEXT_MUTED));
-            ui.add_space(2.0);
-            ui.label(RichText::new(value).size(18.0).strong().monospace().color(theme::TEXT_PRIMARY));
-            ui.label(RichText::new(sub).size(11.0).color(theme::TEXT_SECONDARY));
-        });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                let t = ui.ctx().input(|i| i.time);
+                let r = if pulse {
+                    3.2 + 1.4 * ((t * 4.0).sin().abs() as f32)
+                } else {
+                    3.6
+                };
+                ui.painter().circle_filled(rect.center(), r, color);
+                ui.label(RichText::new(label).size(11.5).strong().color(color));
+                if let Some(up) = pm.uptime() {
+                    ui.label(
+                        RichText::new(hardware::format_uptime(up))
+                            .size(11.0)
+                            .monospace()
+                            .color(theme::TEXT_MUTED),
+                    );
+                }
+            });
+        })
+        .response;
+    if let ServerState::Error(msg) = &pm.state {
+        resp.on_hover_text(msg);
+    }
 }
 
 fn main() -> eframe::Result<()> {
@@ -1119,8 +649,8 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Basalt Studio")
             .with_icon(icon)
-            .with_inner_size([1120.0, 740.0])
-            .with_min_inner_size([900.0, 600.0]),
+            .with_inner_size([1220.0, 780.0])
+            .with_min_inner_size([980.0, 640.0]),
         ..Default::default()
     };
     eframe::run_native(

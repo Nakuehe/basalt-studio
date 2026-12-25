@@ -270,6 +270,7 @@ impl BasaltConfig {
         format!("http://127.0.0.1:{}", self.port)
     }
 
+    #[allow(dead_code)]
     pub fn health_url(&self) -> String {
         format!("http://127.0.0.1:{}/health", self.port)
     }
@@ -652,12 +653,34 @@ pub struct SavedProfile {
     pub config: BasaltConfig,
 }
 
+/// App-level behavior settings (independent of the engine config).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub auto_save: bool,
+    pub confirm_stop: bool,
+    pub log_limit: usize,
+    pub ui_scale: f32,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            auto_save: true,
+            confirm_stop: true,
+            log_limit: 4000,
+            ui_scale: 1.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppStore {
     pub active_config: BasaltConfig,
     pub profiles: Vec<SavedProfile>,
     pub models_dir: String,
+    pub settings: AppSettings,
 }
 
 impl Default for AppStore {
@@ -682,6 +705,7 @@ impl Default for AppStore {
         Self {
             active_config: base.clone(),
             models_dir: String::new(),
+            settings: AppSettings::default(),
             profiles: vec![
                 SavedProfile {
                     name: "Fast (128K • int8)".to_string(),
