@@ -5,6 +5,7 @@ mod config;
 mod hardware;
 mod runner;
 mod theme;
+mod topo;
 mod ui;
 
 use config::{
@@ -54,7 +55,7 @@ pub(crate) struct BasaltStudioApp {
     pub dirty: bool,
     pub dirty_since: Option<Instant>,
     pub applied_scale: f32,
-    pub logo_tex: egui::TextureHandle,
+    pub topo_tex: egui::TextureHandle,
     pub hw: HardwareMonitor,
     pub chat: ChatState,
     pub modal: Option<ConfirmAction>,
@@ -66,10 +67,12 @@ pub(crate) struct BasaltStudioApp {
 impl BasaltStudioApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply_theme(&cc.egui_ctx);
-        let logo_img = egui::ColorImage::from_rgba_unmultiplied([64, 64], LOGO_RGBA);
-        let logo_tex = cc
-            .egui_ctx
-            .load_texture("basalt_logo", logo_img, egui::TextureOptions::LINEAR);
+        // signature topographic backdrop of the Basalt console, generated once
+        let topo_tex = cc.egui_ctx.load_texture(
+            "basalt_topo",
+            topo::topo_image(1600, 1000),
+            egui::TextureOptions::LINEAR,
+        );
         let store = AppStore::load();
         let scale = store.settings.ui_scale.clamp(0.8, 1.6);
         cc.egui_ctx.set_pixels_per_point(scale);
@@ -97,7 +100,7 @@ impl BasaltStudioApp {
             dirty: false,
             dirty_since: None,
             applied_scale: scale,
-            logo_tex,
+            topo_tex,
             hw: HardwareMonitor::new(),
             chat: ChatState::default(),
             modal: None,
@@ -312,6 +315,15 @@ impl eframe::App for BasaltStudioApp {
             }
         }
 
+        // ---- first-run gate vs. main shell --------------------------------------------
+        let first_run = self.store.active_config.basalt_dir.trim().is_empty();
+        if first_run {
+            egui::CentralPanel::default()
+                .frame(Frame::none())
+                .show(ctx, |ui| {
+                    self.ui_first_run(ui);
+                });
+        } else {
         // ---- header -------------------------------------------------------------
         egui::TopBottomPanel::top("header")
             .frame(
@@ -322,7 +334,8 @@ impl eframe::App for BasaltStudioApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.image((self.logo_tex.id(), Vec2::new(26.0, 26.0)));
+                    let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+                    w::hex_flower(ui.painter(), logo_rect);
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new("BASALT STUDIO")
@@ -542,8 +555,10 @@ impl eframe::App for BasaltStudioApp {
 
         // ---- central content ----------------------------------------------------------
         egui::CentralPanel::default()
-            .frame(Frame::none().fill(theme::BG_ROOT).inner_margin(Margin::same(18.0)))
-            .show(ctx, |ui| match self.tab {
+            .frame(Frame::none().inner_margin(Margin::same(18.0)))
+            .show(ctx, |ui| {
+                w::topo_backdrop(ui, &self.topo_tex);
+                match self.tab {
                 Tab::Chat => self.ui_chat(ui),
                 Tab::Logs => self.ui_logs(ui),
                 _ => {
@@ -565,7 +580,9 @@ impl eframe::App for BasaltStudioApp {
                         }
                     });
                 }
+                }
             });
+        }
 
         // ---- modal --------------------------------------------------------------------
         if let Some(action) = self.modal.clone() {

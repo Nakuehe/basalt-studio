@@ -3,7 +3,7 @@
 
 use crate::{theme, Tab};
 use egui::{
-    Align, Align2, Area, Color32, FontId, Frame, Id, Layout, Margin, Order, Rect,
+    Align, Align2, Area, Color32, FontId, Frame, Id, Layout, Margin, Order, Pos2, Rect,
     Response, RichText, Rounding, Sense, Stroke, Vec2,
 };
 use std::time::Instant;
@@ -181,6 +181,54 @@ pub(crate) fn icon_button(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> Respo
         .rounding(Rounding::same(6.0))
         .min_size(Vec2::new(28.0, 26.0));
     ui.add(btn).on_hover_text(tooltip)
+}
+
+/// The Basalt hex-flower mark, drawn as vectors so it stays crisp and
+/// visible on dark chrome at any size (center ember, six slate petals).
+pub(crate) fn hex_flower(painter: &egui::Painter, rect: Rect) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) / 2.0;
+    let hr = r / 2.55;
+    let petal = Color32::from_rgb(97, 109, 119);
+    let petal_edge = Color32::from_rgb(58, 66, 74);
+    let center = theme::ACCENT;
+    let center_edge = theme::ACCENT_HOVER;
+    let dx = hr * 1.80;
+    let dy = hr * 1.56;
+    let offsets: [(f32, f32, Color32, Color32); 7] = [
+        (-dx / 2.0, -dy, petal, petal_edge),
+        (dx / 2.0, -dy, petal, petal_edge),
+        (-dx, 0.0, petal, petal_edge),
+        (dx, 0.0, petal, petal_edge),
+        (-dx / 2.0, dy, petal, petal_edge),
+        (dx / 2.0, dy, petal, petal_edge),
+        (0.0, 0.0, center, center_edge),
+    ];
+    for (ox, oy, fill, edge) in offsets {
+        let hc = Pos2::new(c.x + ox, c.y + oy);
+        let mut pts = Vec::with_capacity(6);
+        for k in 0..6 {
+            let a = (90.0 + 60.0 * k as f32).to_radians();
+            pts.push(Pos2::new(
+                hc.x + a.cos() * hr * 0.94,
+                hc.y + a.sin() * hr * 0.94,
+            ));
+        }
+        let mut shape = egui::epaint::PathShape::closed_line(pts, Stroke::new(1.0_f32, edge));
+        shape.fill = fill;
+        painter.add(shape);
+    }
+}
+
+/// Paint the topographic backdrop texture across the ui's full rect.
+pub(crate) fn topo_backdrop(ui: &mut egui::Ui, tex: &egui::TextureHandle) {
+    let rect = ui.max_rect();
+    ui.painter().image(
+        tex.id(),
+        rect,
+        Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
 }
 
 // ---------------------------------------------------------------------------

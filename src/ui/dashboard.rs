@@ -16,41 +16,6 @@ impl BasaltStudioApp {
             "Lightweight native Rust launcher and configurator for the Basalt LLM engine.",
         );
 
-        // ---- first-run onboarding banner (basalt-desktop has a first-run page) ----
-        if self.store.active_config.basalt_dir.trim().is_empty() {
-            Frame::none()
-                .fill(theme::ACCENT.gamma_multiply(0.08))
-                .stroke(Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.45)))
-                .rounding(Rounding::same(10.0))
-                .inner_margin(Margin::same(14.0))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(egui_phosphor::regular::ROCKET_LAUNCH)
-                                .size(22.0)
-                                .color(theme::ACCENT),
-                        );
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new("Welcome to Basalt Studio")
-                                    .size(14.0)
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                            ui.label(
-                                RichText::new(
-                                    "1. Pick your Basalt folder (with bin/basalt)   2. Select a .basalt model   3. Press START SERVER",
-                                )
-                                .size(12.0)
-                                .color(theme::TEXT_SECONDARY),
-                            );
-                        });
-                    });
-                });
-            ui.add_space(10.0);
-        }
-
         let cfg = &self.store.active_config;
         ui.columns(4, |cols| {
             stat_card(

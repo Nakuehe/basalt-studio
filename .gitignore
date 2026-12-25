@@ -9,3 +9,6 @@ basalt_studio_config.json
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# local release staging (assets live on GitHub Releases)
+release/
