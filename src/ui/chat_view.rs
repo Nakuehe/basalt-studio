@@ -217,16 +217,13 @@ impl ChatState {
         self.cancel.store(true, Ordering::SeqCst);
     }
 
-    /// Poll stream + model-list events. Returns true when anything changed.
-    pub fn poll(&mut self) -> bool {
-        let mut updated = false;
-
+    /// Poll stream + model-list events.
+    pub fn poll(&mut self) {
         if let Some(rx) = self.models_rx.take() {
             let rx = rx;
             loop {
                 match rx.try_recv() {
                     Ok(ChatEvent::Models(names)) => {
-                        updated = true;
                         self.models_loading = false;
                         if self.selected_model.trim().is_empty() && !names.is_empty() {
                             self.selected_model = names[0].clone();
@@ -234,7 +231,6 @@ impl ChatState {
                         self.models = names;
                     }
                     Ok(ChatEvent::ModelsError(e)) => {
-                        updated = true;
                         self.models_loading = false;
                         self.models_error = Some(e);
                     }
@@ -257,7 +253,6 @@ impl ChatState {
             loop {
                 match rx.try_recv() {
                     Ok(ev) => {
-                        updated = true;
                         match ev {
                             ChatEvent::Delta { content, reasoning } => {
                                 if !content.is_empty() {
@@ -309,7 +304,6 @@ impl ChatState {
                 self.rx = Some(rx);
             }
         }
-        updated
     }
 
     fn apply_usage(&mut self, u: Usage) {

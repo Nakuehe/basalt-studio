@@ -521,10 +521,8 @@ impl ProcessManager {
         self.pid = None;
     }
 
-    pub fn poll_events(&mut self, logs: &mut Vec<LogEntry>) -> bool {
-        let mut updated = false;
+    pub fn poll_events(&mut self, logs: &mut Vec<LogEntry>) {
         while let Ok(ev) = self.rx.try_recv() {
-            updated = true;
             match ev {
                 LogEvent::Line { level, text } => push_log(logs, level, text),
                 LogEvent::State(s) => {
@@ -569,7 +567,6 @@ impl ProcessManager {
             self.state = ServerState::Stopped;
             self.started_at = None;
             self.stop_requested_at = None;
-            updated = true;
         }
 
         // Complete a pending restart once the engine is fully down and the port is free
@@ -581,7 +578,6 @@ impl ProcessManager {
             } else {
                 self.pending_start = Some(cfg);
             }
-            updated = true;
         }
 
         let limit = self.log_limit.max(500);
@@ -589,7 +585,6 @@ impl ProcessManager {
             let drain = logs.len() - (limit - 500).max(100);
             logs.drain(0..drain);
         }
-        updated
     }
 }
 

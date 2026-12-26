@@ -108,13 +108,10 @@ impl HardwareMonitor {
         }
     }
 
-    pub fn poll(&mut self) -> bool {
-        let mut updated = false;
+    pub fn poll(&mut self) {
         while let Ok(snap) = self.rx.try_recv() {
             self.latest = Some(snap);
-            updated = true;
         }
-        updated
     }
 }
 

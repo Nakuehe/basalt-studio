@@ -259,10 +259,9 @@ impl BasaltStudioApp {
 impl eframe::App for BasaltStudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // ---- background pumps -------------------------------------------------
-        let had_pm = self.pm.poll_events(&mut self.logs);
-        let had_chat = self.chat.poll();
-        let had_hw = self.hw.poll();
-        let _ = (had_pm, had_chat, had_hw);
+        self.pm.poll_events(&mut self.logs);
+        self.chat.poll();
+        self.hw.poll();
 
         // ---- UI scale ---------------------------------------------------------
         let want_scale = self.store.settings.ui_scale.clamp(0.8, 1.6);
@@ -302,29 +301,10 @@ impl eframe::App for BasaltStudioApp {
         self.toasts
             .retain(|t| t.born.elapsed().as_secs_f32() < w::TOAST_LIFE_SECS);
 
-        // ---- keyboard shortcuts -------------------------------------------------
+        // ---- keyboard shortcuts (global: harmless everywhere) --------------------
         if self.modal.is_none() {
-            let ctrl = ctx.input(|i| i.modifiers.command);
-            if ctrl {
-                if ctx.input(|i| i.key_pressed(egui::Key::S)) {
-                    self.save_store();
-                }
-                let num_tab = ctx.input(|i| {
-                    if i.key_pressed(egui::Key::Num1) { Some(Tab::Dashboard) }
-                    else if i.key_pressed(egui::Key::Num2) { Some(Tab::Chat) }
-                    else if i.key_pressed(egui::Key::Num3) { Some(Tab::Models) }
-                    else if i.key_pressed(egui::Key::Num4) { Some(Tab::Logs) }
-                    else if i.key_pressed(egui::Key::Num5) { Some(Tab::ContextKv) }
-                    else if i.key_pressed(egui::Key::Num6) { Some(Tab::DraftingPerf) }
-                    else if i.key_pressed(egui::Key::Num7) { Some(Tab::MemoryCache) }
-                    else if i.key_pressed(egui::Key::Num8) { Some(Tab::ServerApi) }
-                    else if i.key_pressed(egui::Key::Num9) { Some(Tab::Sampling) }
-                    else if i.key_pressed(egui::Key::Num0) { Some(Tab::System) }
-                    else { None }
-                });
-                if let Some(t) = num_tab {
-                    self.tab = t;
-                }
+            if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S)) {
+                self.save_store();
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.chat.streaming {
                 self.chat.stop();
@@ -500,6 +480,26 @@ impl eframe::App for BasaltStudioApp {
                     .inner_margin(Margin::symmetric(10.0, 12.0)),
             )
             .show(ctx, |ui| {
+                // Number-tab shortcuts fire only when no widget holds focus, so
+                // typing in a text field never jumps tabs.
+                if self.modal.is_none() && ui.memory(|m| m.focused()).is_none() {
+                    let num_tab = ui.ctx().input(|i| {
+                        if i.key_pressed(egui::Key::Num1) { Some(Tab::Dashboard) }
+                        else if i.key_pressed(egui::Key::Num2) { Some(Tab::Chat) }
+                        else if i.key_pressed(egui::Key::Num3) { Some(Tab::Models) }
+                        else if i.key_pressed(egui::Key::Num4) { Some(Tab::Logs) }
+                        else if i.key_pressed(egui::Key::Num5) { Some(Tab::ContextKv) }
+                        else if i.key_pressed(egui::Key::Num6) { Some(Tab::DraftingPerf) }
+                        else if i.key_pressed(egui::Key::Num7) { Some(Tab::MemoryCache) }
+                        else if i.key_pressed(egui::Key::Num8) { Some(Tab::Sampling) }
+                        else if i.key_pressed(egui::Key::Num9) { Some(Tab::GpuExtra) }
+                        else if i.key_pressed(egui::Key::Num0) { Some(Tab::ServerApi) }
+                        else { None }
+                    });
+                    if let Some(t) = num_tab {
+                        self.tab = t;
+                    }
+                }
                 ui.label(RichText::new("CONTROL").size(10.5).strong().color(theme::TEXT_MUTED));
                 ui.add_space(4.0);
                 w::nav_item(ui, &mut self.tab, Tab::Dashboard, egui_phosphor::regular::GAUGE, "Dashboard");
