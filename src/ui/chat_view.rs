@@ -161,6 +161,9 @@ impl ChatState {
 
     /// Truncate from `idx` (a user message) and put its text back in the composer.
     pub fn edit_and_resend(&mut self, idx: usize) {
+        if self.streaming {
+            return;
+        }
         if idx >= self.messages.len() {
             return;
         }
@@ -539,7 +542,10 @@ impl BasaltStudioApp {
                 }
                 let n = self.chat.messages.len();
                 for i in 0..n {
-                    let msg = self.chat.messages[i].clone();
+                    // clear images: rendering uses image_names only; cloning the
+                    // base64 data URLs (~27 MB per 20 MB image) every frame is pure waste
+                    let mut msg = self.chat.messages[i].clone();
+                    msg.images.clear();
                     self.render_chat_message(ui, &msg, i, i + 1 == n, &cfg);
                     ui.add_space(8.0);
                 }
@@ -1038,4 +1044,55 @@ fn code_block(ui: &mut egui::Ui, code: &str, _lang: &str) {
             });
         });
     ui.add_space(6.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn two_msg_state() -> ChatState {
+        let mut s = ChatState::default();
+        s.messages.push(ChatMessage {
+            role: Role::User,
+            content: "hello".into(),
+            reasoning: String::new(),
+            images: Vec::new(),
+            image_names: Vec::new(),
+            failed: false,
+            thinking_open: false,
+        });
+        s.messages.push(ChatMessage {
+            role: Role::Assistant,
+            content: "hi there".into(),
+            reasoning: String::new(),
+            images: Vec::new(),
+            image_names: Vec::new(),
+            failed: false,
+            thinking_open: false,
+        });
+        s
+    }
+
+    #[test]
+    fn edit_and_resend_blocked_while_streaming() {
+        let mut s = two_msg_state();
+        s.streaming = true;
+        s.edit_and_resend(0);
+        assert_eq!(s.messages.len(), 2, "messages must not be truncated mid-stream");
+        assert_eq!(s.messages[0].role, Role::User);
+        assert_eq!(s.messages[0].content, "hello");
+        assert_eq!(s.messages[1].role, Role::Assistant);
+        assert_eq!(s.messages[1].content, "hi there");
+        assert!(s.input.is_empty(), "composer must stay untouched");
+    }
+
+    #[test]
+    fn edit_and_resend_truncates_when_idle() {
+        let mut s = two_msg_state();
+        s.streaming = false;
+        s.edit_and_resend(0);
+        // truncate(idx=0) drops the user message too — the composer gets its text back
+        assert_eq!(s.messages.len(), 0);
+        assert_eq!(s.input, "hello");
+    }
 }
