@@ -174,8 +174,8 @@ impl ProcessManager {
             out.push(fatal(format!("Model file not found: {model}")));
         }
         if cfg.kv_resident > 0 && cfg.kv_resident < 20_480 {
-            out.push(fatal(format!(
-                "kv_resident {} is below the 20480 minimum (32768 recommended).",
+            out.push(warn(format!(
+                "kv_resident {}: the 20,480 minimum applies to QSA models (Flash-Next/Qwen4); dense-stack models have no minimum — the engine validates at start.",
                 cfg.kv_resident
             )));
         }
@@ -713,5 +713,69 @@ pub fn open_url(url: &str) {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // preflight returns early unless basalt_dir is an existing directory,
+    // so each case needs a real temp dir to reach the checks it targets.
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("basalt-preflight-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn issue_containing<'a>(issues: &'a [PreflightIssue], needle: &str) -> Option<&'a PreflightIssue> {
+        issues.iter().find(|i| i.message.contains(needle))
+    }
+
+    #[test]
+    fn kv_resident_below_20480_warns_not_fatal() {
+        let dir = temp_dir("kv");
+        let mut cfg = BasaltConfig::default();
+        cfg.basalt_dir = dir.to_string_lossy().to_string();
+        cfg.kv_resident = 10_000;
+        let issues = ProcessManager::preflight(&cfg);
+        std::fs::remove_dir_all(&dir).ok();
+        let issue = issue_containing(&issues, "kv_resident").expect("expected a kv_resident issue");
+        assert!(!issue.fatal, "kv_resident below 20480 must warn, not block start");
+    }
+
+    #[test]
+    fn host_0000_without_key_warns() {
+        let dir = temp_dir("host");
+        let mut cfg = BasaltConfig::default();
+        cfg.basalt_dir = dir.to_string_lossy().to_string();
+        cfg.host = "0.0.0.0".to_string();
+        let issues = ProcessManager::preflight(&cfg);
+        std::fs::remove_dir_all(&dir).ok();
+        let issue = issue_containing(&issues, "0.0.0.0").expect("expected a host issue");
+        assert!(!issue.fatal);
+    }
+
+    #[test]
+    fn unbalanced_quote_in_extra_args_warns() {
+        let dir = temp_dir("quote");
+        let mut cfg = BasaltConfig::default();
+        cfg.basalt_dir = dir.to_string_lossy().to_string();
+        cfg.extra_args = "--x \"abc".to_string();
+        let issues = ProcessManager::preflight(&cfg);
+        std::fs::remove_dir_all(&dir).ok();
+        let issue = issue_containing(&issues, "unbalanced quote").expect("expected a quote issue");
+        assert!(!issue.fatal);
+    }
+
+    #[test]
+    fn empty_basalt_dir_is_fatal() {
+        let mut cfg = BasaltConfig::default();
+        cfg.basalt_dir = String::new();
+        let issues = ProcessManager::preflight(&cfg);
+        assert!(
+            issues.iter().any(|i| i.fatal),
+            "empty basalt_dir must produce a fatal issue"
+        );
     }
 }
