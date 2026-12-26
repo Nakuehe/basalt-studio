@@ -275,6 +275,21 @@ impl BasaltConfig {
         format!("http://127.0.0.1:{}/health", self.port)
     }
 
+    /// The key the server will actually accept: first line of `api_key_file`
+    /// (Basalt semantics), falling back to `api_key` when the file is
+    /// unreadable or its first line is blank. Same precedence as `build_args`.
+    pub fn effective_api_key(&self) -> String {
+        if !self.api_key_file.trim().is_empty() {
+            if let Ok(text) = fs::read_to_string(self.api_key_file.trim()) {
+                let key = text.lines().next().unwrap_or("").trim();
+                if !key.is_empty() {
+                    return key.to_string();
+                }
+            }
+        }
+        self.api_key.trim().to_string()
+    }
+
     fn push_opt_str(args: &mut Vec<String>, flag: &str, val: &str) {
         let trimmed = val.trim();
         if !trimmed.is_empty() {
@@ -879,5 +894,32 @@ mod tests {
         store.save_to(&path).unwrap();
         assert_eq!(AppStore::load_from(&path).active_config.port, 9090);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn effective_api_key_reads_first_line_of_key_file() {
+        let dir = std::env::temp_dir().join("basalt_studio_test_t2a");
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_file = dir.join("key.txt");
+        std::fs::write(&key_file, "secret-key\n\n").unwrap();
+        let mut cfg = BasaltConfig::default_generic();
+        cfg.api_key_file = key_file.to_string_lossy().to_string();
+        cfg.api_key = "***".to_string();
+        assert_eq!(cfg.effective_api_key(), "secret-key");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn effective_api_key_falls_back_when_key_file_unreadable() {
+        let mut cfg = BasaltConfig::default_generic();
+        cfg.api_key_file = "/nonexistent/basalt_studio_test_t2_key.txt".to_string();
+        cfg.api_key = "***".to_string();
+        assert_eq!(cfg.effective_api_key(), "***");
+    }
+
+    #[test]
+    fn effective_api_key_empty_when_both_missing() {
+        let cfg = BasaltConfig::default_generic();
+        assert_eq!(cfg.effective_api_key(), "");
     }
 }

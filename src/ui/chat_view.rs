@@ -116,7 +116,7 @@ impl ChatState {
         self.models_rx = Some(rx);
         let cfg = cfg.clone();
         std::thread::spawn(move || {
-            chat_client::fetch_models(&cfg.local_url(), &cfg.api_key, tx);
+            chat_client::fetch_models(&cfg.local_url(), &cfg.effective_api_key(), tx);
         });
     }
 
@@ -185,7 +185,7 @@ impl ChatState {
             .collect();
         let req = ChatRequest {
             base_url: cfg.local_url(),
-            api_key: cfg.api_key.clone(),
+            api_key: cfg.effective_api_key(),
             model: self.effective_model(cfg),
             system: self.system_prompt.clone(),
             messages: api_msgs,
