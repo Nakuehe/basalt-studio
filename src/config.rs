@@ -922,4 +922,53 @@ mod tests {
         let cfg = BasaltConfig::default_generic();
         assert_eq!(cfg.effective_api_key(), "");
     }
+
+    fn has_flag_value(args: &[String], flag: &str, value: &str) -> bool {
+        args.windows(2).any(|w| w[0] == flag && w[1] == value)
+    }
+
+    #[test]
+    fn build_args_keeps_core_flags_and_skips_defaults() {
+        let args = BasaltConfig::default_generic().build_args();
+        assert!(has_flag_value(&args, "--max-context", "131072"));
+        assert!(has_flag_value(&args, "--kv", "int8"));
+        assert!(has_flag_value(&args, "--spec", "8"));
+        assert!(has_flag_value(&args, "--host", "127.0.0.1"));
+        assert!(has_flag_value(&args, "--port", "8080"));
+        for flag in [
+            "--suffix-draft",
+            "--prompt-cache",
+            "--ram-reserve-mib",
+            "--max-running",
+            "--kv-resident",
+            "--api-key",
+        ] {
+            assert!(!args.iter().any(|a| a == flag), "default args must not contain {flag}");
+        }
+    }
+
+    #[test]
+    fn build_args_emits_non_default_values() {
+        let mut cfg = BasaltConfig::default_generic();
+        cfg.suffix_draft = 5;
+        cfg.prompt_cache = 0;
+        cfg.kv_pool = "300k".to_string();
+        let args = cfg.build_args();
+        assert!(has_flag_value(&args, "--suffix-draft", "5"));
+        assert!(has_flag_value(&args, "--prompt-cache", "0"));
+        assert!(has_flag_value(&args, "--kv-pool", "300k"));
+    }
+
+    #[test]
+    fn split_cli_tokens_respects_quotes() {
+        assert_eq!(
+            split_cli_tokens("--x \"a b\" --y"),
+            vec!["--x".to_string(), "a b".to_string(), "--y".to_string()]
+        );
+        // Unterminated quote: quote chars are stripped, last token kept verbatim.
+        assert_eq!(
+            split_cli_tokens("--x \"abc"),
+            vec!["--x".to_string(), "abc".to_string()]
+        );
+    }
 }
