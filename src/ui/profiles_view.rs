@@ -281,16 +281,21 @@ impl BasaltStudioApp {
             match fs::read_to_string(&path) {
                 Ok(text) => match serde_json::from_str::<Vec<SavedProfile>>(&text) {
                     Ok(imported) => {
-                        let n = imported.len();
+                        let mut n = 0;
                         for p in imported {
-                            // avoid exact duplicates by name
+                            // avoid duplicates: base name, else "(imported)" variant, else skip
                             if !self.store.profiles.iter().any(|e| e.name == p.name) {
                                 self.store.profiles.push(p);
+                                n += 1;
                             } else {
-                                self.store.profiles.push(SavedProfile {
-                                    name: format!("{} (imported)", p.name),
-                                    config: p.config,
-                                });
+                                let imported_name = format!("{} (imported)", p.name);
+                                if !self.store.profiles.iter().any(|e| e.name == imported_name) {
+                                    self.store.profiles.push(SavedProfile {
+                                        name: imported_name,
+                                        config: p.config,
+                                    });
+                                    n += 1;
+                                }
                             }
                         }
                         self.save_store();

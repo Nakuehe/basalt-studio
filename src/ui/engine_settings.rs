@@ -54,7 +54,7 @@ impl BasaltStudioApp {
             kv_row(ui, "KV Resident (--kv-resident)", "0 = all in VRAM (min 20,480 when enabled)", |ui| {
                 changed |= ui.add(egui::DragValue::new(&mut self.store.active_config.kv_resident).speed(1024)).changed();
             });
-            kv_row(ui, "KV Pool (--kv-pool)", "Empty, true, full, or token count", |ui| {
+            kv_row(ui, "KV Pool (--kv-pool)", "Empty, on, full, or token count", |ui| {
                 changed |= ui.add(egui::TextEdit::singleline(&mut self.store.active_config.kv_pool).desired_width(180.0)).changed();
             });
             kv_row(ui, "Max Running Slots (--max-running)", "Concurrent request slots (1..64)", |ui| {
@@ -416,7 +416,7 @@ impl BasaltStudioApp {
                 egui::ComboBox::from_id_salt("gpu_mode")
                     .selected_text(current)
                     .show_ui(ui, |ui| {
-                        for opt in ["", "peer", "split", "pool"] {
+                        for opt in ["", "peer", "split", "pool", "tensor"] {
                             let lbl = if opt.is_empty() { "default" } else { opt };
                             changed |= ui.selectable_value(&mut self.store.active_config.gpu_mode, opt.to_string(), lbl).changed();
                         }

@@ -48,7 +48,9 @@ impl HardwareMonitor {
             let Ok(mut sys) = System::new_all() else {
                 // sysinfo could not initialize; keep the UI alive with empty snapshots
                 loop {
-                    let _ = tx.send(HwSnapshot::default());
+                    if tx.send(HwSnapshot::default()).is_err() {
+                        return; // UI gone
+                    }
                     thread::sleep(Duration::from_secs(5));
                 }
             };
