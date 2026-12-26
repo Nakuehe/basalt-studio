@@ -78,7 +78,7 @@ fn push_log(logs: &mut Vec<LogEntry>, level: LogLevel, text: impl Into<String>) 
     });
 }
 
-fn classify(text: &str, from_stderr: bool) -> LogLevel {
+fn classify(text: &str) -> LogLevel {
     if text.starts_with("[Basalt Studio]") || text.starts_with("> ") {
         return LogLevel::Studio;
     }
@@ -87,11 +87,17 @@ fn classify(text: &str, from_stderr: bool) -> LogLevel {
         LogLevel::Error
     } else if lower.contains("warn") || lower.contains("warning") {
         LogLevel::Warn
-    } else if from_stderr {
-        LogLevel::Info
     } else {
         LogLevel::Info
     }
+}
+
+/// Parse the /health body; an unparseable body means the server is NOT loaded.
+fn health_loaded(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("loaded").and_then(|l| l.as_bool()))
+        .unwrap_or(false)
 }
 
 pub struct ProcessManager {
@@ -288,11 +294,12 @@ impl ProcessManager {
                 hide_window(&mut uv_cmd);
                 match uv_cmd.spawn() {
                     Ok(mut uv_child) => {
+                        let _ = tx.send(LogEvent::Pid(Some(uv_child.id())));
                         if let Some(out) = uv_child.stdout.take() {
-                            spawn_line_reader(out, tx.clone(), false);
+                            spawn_line_reader(out, tx.clone());
                         }
                         if let Some(err) = uv_child.stderr.take() {
-                            spawn_line_reader(err, tx.clone(), true);
+                            spawn_line_reader(err, tx.clone());
                         }
                         match uv_child.wait() {
                             Ok(status) if status.success() => {
@@ -302,6 +309,10 @@ impl ProcessManager {
                                 });
                             }
                             Ok(status) => {
+                                if stop_flag.load(Ordering::SeqCst) {
+                                    let _ = tx.send(LogEvent::State(ServerState::Stopped));
+                                    return;
+                                }
                                 let msg = format!("uv sync failed ({}).", status);
                                 let _ = tx.send(LogEvent::Line {
                                     level: LogLevel::Error,
@@ -311,6 +322,10 @@ impl ProcessManager {
                                 return;
                             }
                             Err(e) => {
+                                if stop_flag.load(Ordering::SeqCst) {
+                                    let _ = tx.send(LogEvent::State(ServerState::Stopped));
+                                    return;
+                                }
                                 let msg = format!("Failed while waiting for uv sync: {}", e);
                                 let _ = tx.send(LogEvent::Line {
                                     level: LogLevel::Error,
@@ -370,10 +385,10 @@ impl ProcessManager {
             let _ = tx.send(LogEvent::Pid(Some(pid)));
 
             if let Some(out) = proc_child.stdout.take() {
-                spawn_line_reader(out, tx.clone(), false);
+                spawn_line_reader(out, tx.clone());
             }
             if let Some(err) = proc_child.stderr.take() {
-                spawn_line_reader(err, tx.clone(), true);
+                spawn_line_reader(err, tx.clone());
             }
 
             {
@@ -387,10 +402,7 @@ impl ProcessManager {
             thread::spawn(move || {
                 while !stop_health.load(Ordering::SeqCst) {
                     if let Some(body) = http_get(port, "/health", &api_key) {
-                        let loaded = serde_json::from_str::<serde_json::Value>(&body)
-                            .ok()
-                            .and_then(|v| v.get("loaded").and_then(|l| l.as_bool()))
-                            .unwrap_or(true);
+                        let loaded = health_loaded(&body);
                         let _ = tx_health.send(LogEvent::Health { loaded, raw: body });
                         if loaded {
                             let _ = tx_health.send(LogEvent::State(ServerState::Running));
@@ -595,14 +607,14 @@ impl Drop for ProcessManager {
     }
 }
 
-fn spawn_line_reader<R: Read + Send + 'static>(reader: R, tx: Sender<LogEvent>, is_err: bool) {
+fn spawn_line_reader<R: Read + Send + 'static>(reader: R, tx: Sender<LogEvent>) {
     thread::spawn(move || {
         let buf = BufReader::new(reader);
         for line in buf.lines() {
             match line {
                 Ok(text) => {
                     if !text.trim().is_empty() {
-                        let level = classify(&text, is_err);
+                        let level = classify(&text);
                         let _ = tx.send(LogEvent::Line { level, text });
                     }
                 }
@@ -777,5 +789,25 @@ mod tests {
             issues.iter().any(|i| i.fatal),
             "empty basalt_dir must produce a fatal issue"
         );
+    }
+
+    #[test]
+    fn health_loaded_true_when_body_reports_loaded() {
+        assert!(health_loaded(r#"{"loaded": true}"#));
+    }
+
+    #[test]
+    fn health_loaded_false_when_body_reports_not_loaded() {
+        assert!(!health_loaded(r#"{"loaded": false}"#));
+    }
+
+    #[test]
+    fn health_loaded_false_when_body_has_no_loaded_key() {
+        assert!(!health_loaded(r#"{"error":"x"}"#));
+    }
+
+    #[test]
+    fn health_loaded_false_when_body_is_not_json() {
+        assert!(!health_loaded("not json"));
     }
 }
