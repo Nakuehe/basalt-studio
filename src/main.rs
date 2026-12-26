@@ -54,6 +54,7 @@ pub(crate) struct BasaltStudioApp {
     pub toasts: Vec<Toast>,
     pub dirty: bool,
     pub dirty_since: Option<Instant>,
+    pub save_retry_at: Option<Instant>,
     pub applied_scale: f32,
     pub topo_tex: egui::TextureHandle,
     pub hw: HardwareMonitor,
@@ -99,6 +100,7 @@ impl BasaltStudioApp {
             toasts: Vec::new(),
             dirty: false,
             dirty_since: None,
+            save_retry_at: None,
             applied_scale: scale,
             topo_tex,
             hw: HardwareMonitor::new(),
@@ -138,9 +140,12 @@ impl BasaltStudioApp {
     // ---- server control ------------------------------------------------------
 
     pub(crate) fn start_server(&mut self) {
-        let _ = self.store.save();
-        self.dirty = false;
-        self.dirty_since = None;
+        if let Err(e) = self.store.save() {
+            self.toast_error(format!("Failed to save config: {e}"));
+        } else {
+            self.dirty = false;
+            self.dirty_since = None;
+        }
         let cfg = self.store.active_config.clone();
         self.pm.start(cfg, &mut self.logs);
         if let ServerState::Error(e) = &self.pm.state {
@@ -169,8 +174,11 @@ impl BasaltStudioApp {
     }
 
     pub(crate) fn restart_server(&mut self) {
-        let _ = self.store.save();
-        self.dirty = false;
+        if let Err(e) = self.store.save() {
+            self.toast_error(format!("Failed to save config: {e}"));
+        } else {
+            self.dirty = false;
+        }
         let cfg = self.store.active_config.clone();
         self.pm.restart(cfg, &mut self.logs);
         self.toast_info("Restarting server…");
@@ -271,11 +279,19 @@ impl eframe::App for BasaltStudioApp {
             }
             if self.store.settings.auto_save
                 && self.dirty_since.map(|t| t.elapsed() > Duration::from_millis(1500)).unwrap_or(false)
+                && self.save_retry_at.map(|t| t.elapsed() > Duration::from_secs(10)).unwrap_or(true)
             {
-                if self.store.save().is_ok() {
-                    self.dirty = false;
-                    self.dirty_since = None;
-                    self.toast_info("Auto-saved.");
+                match self.store.save() {
+                    Ok(()) => {
+                        self.dirty = false;
+                        self.dirty_since = None;
+                        self.save_retry_at = None;
+                        self.toast_info("Auto-saved.");
+                    }
+                    Err(e) => {
+                        self.toast_error(format!("Failed to auto-save: {e}"));
+                        self.save_retry_at = Some(Instant::now());
+                    }
                 }
             }
         } else {
