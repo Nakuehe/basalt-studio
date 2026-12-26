@@ -739,21 +739,46 @@ impl AppStore {
     }
 
     pub fn load() -> Self {
-        let path = Self::config_path();
-        if let Ok(text) = fs::read_to_string(&path) {
-            if let Ok(store) = serde_json::from_str::<AppStore>(&text) {
-                return store;
-            }
-        }
-        let store = Self::default();
-        let _ = store.save();
-        store
+        Self::load_from(&Self::config_path())
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let path = Self::config_path();
+        self.save_to(&Self::config_path())
+    }
+
+    /// Atomic save: write a .tmp beside the target, then rename into place.
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(&path, json).map_err(|e| e.to_string())
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("config");
+        let tmp = path.with_file_name(format!("{}.tmp", name));
+        fs::write(&tmp, json).map_err(|e| e.to_string())?;
+        if let Err(e) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
+        Ok(())
+    }
+
+    /// A corrupt file is preserved as `<name>.bak`; a missing file falls back to defaults + best-effort save.
+    pub fn load_from(path: &Path) -> Self {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(_) => {
+                let store = Self::default();
+                let _ = store.save_to(path);
+                return store;
+            }
+        };
+        match serde_json::from_str::<AppStore>(&text) {
+            Ok(store) => store,
+            Err(_) => {
+                if let Some(name) = path.file_name() {
+                    let bak = path.with_file_name(format!("{}.bak", name.to_string_lossy()));
+                    let _ = fs::rename(path, bak);
+                }
+                Self::default()
+            }
+        }
     }
 }
 
@@ -825,5 +850,34 @@ pub fn format_context_short(tokens: u32) -> String {
         format!("{}K", tokens / 1024)
     } else {
         tokens.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_backs_up_corrupt_file_instead_of_wiping() {
+        let dir = std::env::temp_dir().join("basalt_studio_test_t1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("store.json");
+        std::fs::write(&bad, "{ truncated json").unwrap();
+        let store = AppStore::load_from(&bad);
+        assert!(!store.profiles.is_empty()); // defaults đã recover
+        assert!(bad.with_file_name("store.json.bak").exists()); // bản gốc được giữ
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_load_roundtrip() {
+        let dir = std::env::temp_dir().join("basalt_studio_test_t1b");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store.json");
+        let mut store = AppStore::default();
+        store.active_config.port = 9090;
+        store.save_to(&path).unwrap();
+        assert_eq!(AppStore::load_from(&path).active_config.port, 9090);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
