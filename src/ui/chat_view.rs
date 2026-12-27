@@ -215,6 +215,11 @@ impl ChatState {
 
     pub fn stop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
+        // Sever the stream so the UI recovers at once even on a stalled socket:
+        // dropping the receiver kills the worker on its next send, and late
+        // events are discarded instead of landing in a newer reply.
+        self.rx = None;
+        self.streaming = false;
     }
 
     /// Poll stream + model-list events.
@@ -428,9 +433,6 @@ impl BasaltStudioApp {
                 // lazily fetch the model list the first time chat is used while running
                 self.chat.request_models(&cfg);
             }
-            if let Some(err) = &self.chat.models_error {
-                ui.label(RichText::new(err).size(11.0).color(theme::RED));
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.chat.streaming {
                     let tok_s = self.chat.stats.deltas as f32
@@ -458,6 +460,14 @@ impl BasaltStudioApp {
                 }
             });
         });
+        // Own line: an in-row error label would push the stats group off the right edge.
+        if let Some(err) = &self.chat.models_error {
+            ui.add(
+                egui::Label::new(RichText::new(err.as_str()).size(11.0).color(theme::RED))
+                    .truncate(),
+            )
+            .on_hover_text(err.as_str());
+        }
         ui.add_space(8.0);
 
         // settings panel
@@ -619,7 +629,9 @@ impl BasaltStudioApp {
 
                     let edit = egui::TextEdit::multiline(&mut self.chat.input)
                         .id(composer_id)
-                        .desired_width(f32::INFINITY)
+                        // Reserve the 40px action column + 8px spacing: an INFINITY-wide
+                        // edit eats the whole row and pushes send/stop past the window edge.
+                        .desired_width((ui.available_width() - 48.0).max(120.0))
                         .desired_rows(2)
                         .hint_text("Message your model…   (Enter sends • Shift+Enter newline • Esc stops)")
                         .frame(false);
@@ -902,32 +914,32 @@ fn render_text_block(ui: &mut egui::Ui, text: &str) {
             continue;
         }
         if let Some(h) = trimmed.strip_prefix("### ") {
-            ui.label(inline_job(h, theme::TEXT_PRIMARY, 14.0, true));
+            ui.add(egui::Label::new(inline_job(h, theme::TEXT_PRIMARY, 14.0, true)).wrap());
         } else if let Some(h) = trimmed.strip_prefix("## ") {
-            ui.label(inline_job(h, theme::TEXT_PRIMARY, 15.0, true));
+            ui.add(egui::Label::new(inline_job(h, theme::TEXT_PRIMARY, 15.0, true)).wrap());
         } else if let Some(h) = trimmed.strip_prefix("# ") {
-            ui.label(inline_job(h, theme::TEXT_PRIMARY, 16.5, true));
+            ui.add(egui::Label::new(inline_job(h, theme::TEXT_PRIMARY, 16.5, true)).wrap());
         } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
                 ui.label(RichText::new("•").color(theme::ACCENT));
-                ui.label(inline_job(&trimmed[2..], theme::TEXT_PRIMARY, 12.5, false));
+                ui.add(egui::Label::new(inline_job(&trimmed[2..], theme::TEXT_PRIMARY, 12.5, false)).wrap());
             });
         } else if let Some((num, rest)) = split_numbered(trimmed) {
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
                 ui.label(RichText::new(format!("{}.", num)).monospace().size(12.5).color(theme::TEXT_SECONDARY));
-                ui.label(inline_job(rest, theme::TEXT_PRIMARY, 12.5, false));
+                ui.add(egui::Label::new(inline_job(rest, theme::TEXT_PRIMARY, 12.5, false)).wrap());
             });
         } else if trimmed.starts_with("> ") {
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(3.0, 16.0), egui::Sense::hover());
                 ui.painter().rect_filled(rect, Rounding::same(1.5), theme::ACCENT);
-                ui.label(inline_job(&trimmed[2..], theme::TEXT_SECONDARY, 12.5, false));
+                ui.add(egui::Label::new(inline_job(&trimmed[2..], theme::TEXT_SECONDARY, 12.5, false)).wrap());
             });
         } else {
-            ui.label(inline_job(trimmed, theme::TEXT_PRIMARY, 12.5, false));
+            ui.add(egui::Label::new(inline_job(trimmed, theme::TEXT_PRIMARY, 12.5, false)).wrap());
         }
     }
 }
@@ -1088,5 +1100,23 @@ mod tests {
         // truncate(idx=0) drops the user message too — the composer gets its text back
         assert_eq!(s.messages.len(), 0);
         assert_eq!(s.input, "hello");
+    }
+
+    #[test]
+    fn stop_severs_the_stream_and_unblocks_the_ui() {
+        let mut s = ChatState::default();
+        s.streaming = true;
+        let (tx, rx) = std::sync::mpsc::channel::<ChatEvent>();
+        s.rx = Some(rx);
+        s.cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::clone(&s.cancel);
+
+        s.stop();
+
+        assert!(!s.streaming, "composer must return to send mode immediately");
+        assert!(s.rx.is_none(), "late stream events must be discarded");
+        assert!(cancel.load(Ordering::SeqCst));
+        // the worker's sender is dead, so it bails out on its next send
+        assert!(tx.send(ChatEvent::Done { usage: None }).is_err());
     }
 }

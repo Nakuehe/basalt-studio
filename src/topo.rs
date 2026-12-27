@@ -91,8 +91,9 @@ pub fn topo_image(w: usize, h: usize) -> ColorImage {
             let mut line = 1.0 - (d / lw).min(1.0);
             line = line * line * (3.0 - 2.0 * line);
 
-            let col = mix(mix(mix(gray, ember, warmth), amber, hot * 0.8), white, hot * hot);
-            let alpha = (0.55 + 0.25 * warmth + 0.35 * hot).min(1.0);
+            // The backdrop sits behind real content — keep it quiet enough not to compete.
+            let col = mix(mix(mix(gray, ember, warmth), amber, hot * 0.8), white, hot * hot * 0.55);
+            let alpha = (0.34 + 0.16 * warmth + 0.28 * hot).min(1.0);
             pixels.push(mix(bg, col, (line * alpha).min(1.0)));
         }
     }

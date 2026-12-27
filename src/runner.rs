@@ -623,11 +623,13 @@ fn spawn_line_reader<R: Read + Send + 'static>(reader: R, tx: Sender<LogEvent>) 
 fn kill_pid_tree(pid: u32) {
     let mut cmd = Command::new("taskkill");
     hide_window(&mut cmd);
+    // Fire-and-forget: .status() blocks the UI thread while taskkill walks the
+    // process tree; the monitor thread + Stopping safety net converge the state.
     let _ = cmd
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .spawn();
 }
 
 // shortcut: SIGTERM to the direct child only; Windows taskkill takes the whole tree
@@ -637,7 +639,7 @@ fn kill_pid_tree(pid: u32) {
         .args(["-TERM", &pid.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .spawn();
 }
 
 fn http_get(port: u16, path: &str, api_key: &str) -> Option<String> {

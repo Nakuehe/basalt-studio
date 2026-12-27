@@ -384,7 +384,9 @@ impl eframe::App for BasaltStudioApp {
                             egui_phosphor::regular::ARROW_CLOCKWISE,
                             "Restart server (stop + start)",
                         );
-                        if restart_resp.clicked() && running {
+                        // Also starts a stopped server — pm.restart handles both;
+                        // the old `&& running` gate left the button silently dead.
+                        if restart_resp.clicked() {
                             self.restart_server();
                         }
 

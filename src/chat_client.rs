@@ -45,9 +45,12 @@ pub struct ChatRequest {
     pub max_tokens: Option<u32>,
 }
 
-fn agent() -> ureq::Agent {
+fn agent(read_timeout: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(6))
+        // Backstop for a half-open connection: without a read timeout a stalled
+        // server wedges the request (and its loading/streaming flag) forever.
+        .timeout_read(read_timeout)
         .build()
 }
 
@@ -62,7 +65,8 @@ fn auth(req: ureq::Request, api_key: &str) -> ureq::Request {
 /// Fetch the model list from /v1/models (blocking; call from a worker thread).
 pub fn fetch_models(base_url: &str, api_key: &str, tx: Sender<ChatEvent>) {
     let url = format!("{}/v1/models", base_url.trim_end_matches('/'));
-    let resp = auth(agent().get(&url), api_key).call();
+    // The model list is instant; fail fast instead of wedging the refresh button.
+    let resp = auth(agent(Duration::from_secs(10)).get(&url), api_key).call();
     match resp {
         Ok(r) => match r.into_string() {
             Ok(text) => match serde_json::from_str::<Value>(&text) {
@@ -143,7 +147,8 @@ fn stream_chat(req: ChatRequest, tx: Sender<ChatEvent>, cancel: Arc<AtomicBool>)
     let url = format!("{}/v1/chat/completions", req.base_url.trim_end_matches('/'));
     let body_str = body.to_string();
     let resp = auth(
-        agent()
+        // Generous: a slow prefill must not be mistaken for a stalled stream.
+        agent(Duration::from_secs(60))
             .post(&url)
             .set("Content-Type", "application/json")
             .set("Accept", "text/event-stream"),
