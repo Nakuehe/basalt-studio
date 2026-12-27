@@ -251,9 +251,19 @@ pub(crate) struct Toast {
 pub(crate) const TOAST_LIFE_SECS: f32 = 3.6;
 
 pub(crate) fn render_toasts(ctx: &egui::Context, toasts: &[Toast]) {
+    // An egui Area is interactive by default, and egui's hit-test gives the whole
+    // interaction to the topmost layer containing the pointer — widgets in layers
+    // below are ignored. The toast Area's rect grew over the whole right edge of
+    // maximized windows, so every click on the header buttons (STOP SERVER,
+    // restart, copy URL) was swallowed. No toasts -> no Area at all; while toasts
+    // show, the Area stays passive (interactable(false)) so it never takes clicks.
+    if toasts.is_empty() {
+        return;
+    }
     Area::new(Id::new("basalt_toasts"))
         .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-18.0, -58.0))
         .order(Order::Foreground)
+        .interactable(false)
         .show(ctx, |ui| {
             ui.set_width(320.0);
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -379,4 +389,69 @@ pub(crate) fn render_confirm(ctx: &egui::Context, action: &ConfirmAction, body: 
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Context, Event, PointerButton, RawInput};
+
+    /// Render two passes (egui hit-tests input against the previous pass's widget
+    /// rects, so a press only lands once the layout exists) and report whether the
+    /// widget under `pos` receives the pointer press.
+    fn press_reaches(widget_rect: Rect, toasts: &[Toast], pos: Pos2) -> bool {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+        for pass in 0..2 {
+            let mut input = RawInput::default();
+            input.screen_rect = Some(screen);
+            if pass == 1 {
+                input.events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                });
+            }
+            ctx.begin_pass(input);
+            let out = egui::CentralPanel::default().show(&ctx, |ui| {
+                ui.allocate_rect(widget_rect, Sense::click())
+            });
+            render_toasts(&ctx, toasts);
+            ctx.end_pass();
+            if pass == 1 && !out.inner.is_pointer_button_down_on {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Regression test for the v0.4.3 "dead header buttons" bug: the toast Area is
+    /// interactive by default and its rect grew over the whole right edge of
+    /// maximized windows, so egui's "topmost layer wins" hit-test swallowed every
+    /// click on STOP SERVER / restart / copy. With no toasts there must be no Area
+    /// at all, and a showing toast must never reach across the window.
+    #[test]
+    fn toast_area_never_swallows_clicks() {
+        // Case 1 (the reported bug): no toast showing -> a press anywhere in the
+        // window must reach the widget underneath.
+        let widget_rect = Rect::from_center_size(Pos2::new(1000.0, 720.0), Vec2::splat(40.0));
+        assert!(
+            press_reaches(widget_rect, &[], Pos2::new(1000.0, 720.0)),
+            "click was swallowed while no toast was showing"
+        );
+
+        // Case 2: while a toast shows (bottom-right zone), widgets far from it stay
+        // clickable — the toast Area must not stretch across the window.
+        let toast = Toast {
+            msg: "test".to_string(),
+            kind: ToastKind::Info,
+            born: Instant::now(),
+        };
+        let far_widget = Rect::from_center_size(Pos2::new(400.0, 300.0), Vec2::splat(40.0));
+        assert!(
+            press_reaches(far_widget, &[toast], Pos2::new(400.0, 300.0)),
+            "a showing toast blocked a click far from the toast zone"
+        );
+    }
 }
