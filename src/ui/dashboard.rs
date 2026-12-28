@@ -63,12 +63,17 @@ impl BasaltStudioApp {
                     |ui| {
                         changed |= ui
                             .add(
-                                egui::TextEdit::singleline(&mut self.store.active_config.basalt_dir)
-                                    .desired_width(420.0),
+                                egui::TextEdit::singleline(
+                                    &mut self.store.active_config.basalt_dir,
+                                )
+                                .desired_width(420.0),
                             )
                             .changed();
                         if ui
-                            .button(format!("{}  Browse...", egui_phosphor::regular::FOLDER_OPEN))
+                            .button(format!(
+                                "{}  Browse...",
+                                egui_phosphor::regular::FOLDER_OPEN
+                            ))
                             .clicked()
                         {
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
@@ -95,14 +100,18 @@ impl BasaltStudioApp {
                         )
                         .changed();
                     if ui
-                        .button(format!("{}  Browse...", egui_phosphor::regular::FOLDER_OPEN))
+                        .button(format!(
+                            "{}  Browse...",
+                            egui_phosphor::regular::FOLDER_OPEN
+                        ))
                         .clicked()
                     {
                         if let Some(file) = rfd::FileDialog::new()
                             .add_filter("Basalt Model", &["basalt"])
                             .pick_file()
                         {
-                            self.store.active_config.model_path = file.to_string_lossy().to_string();
+                            self.store.active_config.model_path =
+                                file.to_string_lossy().to_string();
                             changed = true;
                         }
                     }
@@ -143,19 +152,35 @@ impl BasaltStudioApp {
         card(ui, "Preflight Check & Endpoint", None, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let (c1, t1) = if exe_ok {
-                    (theme::GREEN, format!("{}  {} found", egui_phosphor::regular::CHECK_CIRCLE, exe_name))
-                } else {
-                    (theme::RED, format!("{}  {} missing", egui_phosphor::regular::X_CIRCLE, exe_name))
-                };
-                let (c2, t2) = if model_ok {
                     (
                         theme::GREEN,
-                        format!("{}  .basalt model found", egui_phosphor::regular::CHECK_CIRCLE),
+                        format!(
+                            "{}  {} found",
+                            egui_phosphor::regular::CHECK_CIRCLE,
+                            exe_name
+                        ),
                     )
                 } else {
                     (
                         theme::RED,
-                        format!("{}  .basalt model missing", egui_phosphor::regular::X_CIRCLE),
+                        format!("{}  {} missing", egui_phosphor::regular::X_CIRCLE, exe_name),
+                    )
+                };
+                let (c2, t2) = if model_ok {
+                    (
+                        theme::GREEN,
+                        format!(
+                            "{}  .basalt model found",
+                            egui_phosphor::regular::CHECK_CIRCLE
+                        ),
+                    )
+                } else {
+                    (
+                        theme::RED,
+                        format!(
+                            "{}  .basalt model missing",
+                            egui_phosphor::regular::X_CIRCLE
+                        ),
                     )
                 };
                 badge(ui, &t1, c1.gamma_multiply(0.15), c1);
@@ -171,7 +196,11 @@ impl BasaltStudioApp {
             });
 
             // non-fatal warnings from preflight
-            let warns: Vec<&String> = issues.iter().filter(|i| !i.fatal).map(|i| &i.message).collect();
+            let warns: Vec<&String> = issues
+                .iter()
+                .filter(|i| !i.fatal)
+                .map(|i| &i.message)
+                .collect();
             for msg in warns {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -227,14 +256,11 @@ impl BasaltStudioApp {
                 } else {
                     "Not running"
                 };
-                ui.label(
-                    RichText::new(h_txt)
-                        .color(if self.pm.health_loaded {
-                            theme::GREEN
-                        } else {
-                            theme::TEXT_SECONDARY
-                        }),
-                );
+                ui.label(RichText::new(h_txt).color(if self.pm.health_loaded {
+                    theme::GREEN
+                } else {
+                    theme::TEXT_SECONDARY
+                }));
                 if let Some(up) = self.pm.uptime() {
                     ui.label(
                         RichText::new(format!("up {}", crate::hardware::format_uptime(up)))
@@ -338,10 +364,7 @@ impl BasaltStudioApp {
                     self.tab = crate::Tab::Logs;
                 }
                 if ui
-                    .button(format!(
-                        "{}  System Monitor",
-                        egui_phosphor::regular::PULSE
-                    ))
+                    .button(format!("{}  System Monitor", egui_phosphor::regular::PULSE))
                     .clicked()
                 {
                     self.tab = crate::Tab::System;

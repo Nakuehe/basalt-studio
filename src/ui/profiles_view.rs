@@ -24,7 +24,10 @@ impl BasaltStudioApp {
                         .desired_width(300.0),
                 );
                 if ui
-                    .button(format!("{}  Save Preset", egui_phosphor::regular::FLOPPY_DISK))
+                    .button(format!(
+                        "{}  Save Preset",
+                        egui_phosphor::regular::FLOPPY_DISK
+                    ))
                     .clicked()
                 {
                     let name = self.new_profile_name.trim().to_string();
@@ -43,147 +46,174 @@ impl BasaltStudioApp {
             });
         });
 
-        card(ui, &format!("Saved Presets ({})", self.store.profiles.len()), None, |ui| {
-            let mut apply_idx: Option<usize> = None;
-            let mut remove_idx: Option<usize> = None;
-            let mut update_idx: Option<usize> = None;
-            let mut dupe_idx: Option<usize> = None;
-            let mut rename_idx: Option<usize> = None;
+        card(
+            ui,
+            &format!("Saved Presets ({})", self.store.profiles.len()),
+            None,
+            |ui| {
+                let mut apply_idx: Option<usize> = None;
+                let mut remove_idx: Option<usize> = None;
+                let mut update_idx: Option<usize> = None;
+                let mut dupe_idx: Option<usize> = None;
+                let mut rename_idx: Option<usize> = None;
 
-            let n = self.store.profiles.len();
-            for i in 0..n {
-                let (name, summary) = {
-                    let p = &self.store.profiles[i];
-                    (
-                        p.name.clone(),
-                        format!(
-                            "{}  •  ctx {}  •  kv {}  •  spec {}  •  port {}",
-                            p.config.model_filename(),
-                            format_context_short(p.config.max_context),
-                            p.config.kv,
-                            p.config.spec,
-                            p.config.port
-                        ),
-                    )
-                };
-                let editing = matches!(self.renaming_profile, Some((idx, _)) if idx == i);
-                Frame::none()
-                    .fill(theme::BG_CARD_ALT)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(Margin::symmetric(12.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(egui_phosphor::regular::BOOKMARK_SIMPLE)
-                                    .size(14.0)
-                                    .color(theme::TEXT_MUTED),
-                            );
-                            ui.vertical(|ui| {
-                                if editing {
-                                    let buf = &mut self.renaming_profile.as_mut().unwrap().1;
-                                    if ui
-                                        .add(egui::TextEdit::singleline(buf).desired_width(240.0))
-                                        .lost_focus()
-                                    {
-                                        rename_idx = Some(i);
-                                    }
-                                } else {
-                                    ui.label(
-                                        RichText::new(&name)
-                                            .strong()
-                                            .color(theme::TEXT_PRIMARY),
-                                    );
-                                }
+                let n = self.store.profiles.len();
+                for i in 0..n {
+                    let (name, summary) = {
+                        let p = &self.store.profiles[i];
+                        (
+                            p.name.clone(),
+                            format!(
+                                "{}  •  ctx {}  •  kv {}  •  spec {}  •  port {}",
+                                p.config.model_filename(),
+                                format_context_short(p.config.max_context),
+                                p.config.kv,
+                                p.config.spec,
+                                p.config.port
+                            ),
+                        )
+                    };
+                    let editing = matches!(self.renaming_profile, Some((idx, _)) if idx == i);
+                    Frame::none()
+                        .fill(theme::BG_CARD_ALT)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .rounding(Rounding::same(8.0))
+                        .inner_margin(Margin::symmetric(12.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(summary).size(11.0).color(theme::TEXT_MUTED),
+                                    RichText::new(egui_phosphor::regular::BOOKMARK_SIMPLE)
+                                        .size(14.0)
+                                        .color(theme::TEXT_MUTED),
                                 );
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if w::icon_button(ui, egui_phosphor::regular::TRASH, "Delete preset")
-                                    .clicked()
-                                {
-                                    remove_idx = Some(i);
-                                }
-                                if w::icon_button(ui, egui_phosphor::regular::PENCIL_SIMPLE, "Rename preset")
-                                    .clicked()
-                                {
+                                ui.vertical(|ui| {
                                     if editing {
-                                        rename_idx = Some(i);
+                                        let buf = &mut self.renaming_profile.as_mut().unwrap().1;
+                                        if ui
+                                            .add(
+                                                egui::TextEdit::singleline(buf)
+                                                    .desired_width(240.0),
+                                            )
+                                            .lost_focus()
+                                        {
+                                            rename_idx = Some(i);
+                                        }
                                     } else {
-                                        self.renaming_profile = Some((i, name.clone()));
+                                        ui.label(
+                                            RichText::new(&name)
+                                                .strong()
+                                                .color(theme::TEXT_PRIMARY),
+                                        );
                                     }
-                                }
-                                if w::icon_button(ui, egui_phosphor::regular::COPY, "Duplicate preset")
+                                    ui.label(
+                                        RichText::new(summary).size(11.0).color(theme::TEXT_MUTED),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if w::icon_button(
+                                        ui,
+                                        egui_phosphor::regular::TRASH,
+                                        "Delete preset",
+                                    )
                                     .clicked()
-                                {
-                                    dupe_idx = Some(i);
-                                }
-                                if w::icon_button(ui, egui_phosphor::regular::ARROW_CLOCKWISE, "Overwrite with current config")
+                                    {
+                                        remove_idx = Some(i);
+                                    }
+                                    if w::icon_button(
+                                        ui,
+                                        egui_phosphor::regular::PENCIL_SIMPLE,
+                                        "Rename preset",
+                                    )
                                     .clicked()
-                                {
-                                    update_idx = Some(i);
-                                }
-                                let apply = egui::Button::new(
-                                    RichText::new("Apply")
-                                        .size(12.0)
-                                        .strong()
-                                        .color(egui::Color32::WHITE),
-                                )
-                                .fill(theme::ACCENT.gamma_multiply(0.85))
-                                .rounding(Rounding::same(6.0));
-                                if ui.add(apply).clicked() {
-                                    apply_idx = Some(i);
-                                }
+                                    {
+                                        if editing {
+                                            rename_idx = Some(i);
+                                        } else {
+                                            self.renaming_profile = Some((i, name.clone()));
+                                        }
+                                    }
+                                    if w::icon_button(
+                                        ui,
+                                        egui_phosphor::regular::COPY,
+                                        "Duplicate preset",
+                                    )
+                                    .clicked()
+                                    {
+                                        dupe_idx = Some(i);
+                                    }
+                                    if w::icon_button(
+                                        ui,
+                                        egui_phosphor::regular::ARROW_CLOCKWISE,
+                                        "Overwrite with current config",
+                                    )
+                                    .clicked()
+                                    {
+                                        update_idx = Some(i);
+                                    }
+                                    let apply = egui::Button::new(
+                                        RichText::new("Apply")
+                                            .size(12.0)
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(theme::ACCENT.gamma_multiply(0.85))
+                                    .rounding(Rounding::same(6.0));
+                                    if ui.add(apply).clicked() {
+                                        apply_idx = Some(i);
+                                    }
+                                });
                             });
                         });
-                    });
-                ui.add_space(6.0);
-            }
+                    ui.add_space(6.0);
+                }
 
-            if let Some(idx) = apply_idx {
-                let name = self.store.profiles[idx].name.clone();
-                self.store.active_config = self.store.profiles[idx].config.clone();
-                self.dirty = true;
-                self.toast(format!("Applied preset: {}", name));
-            }
-            if let Some(idx) = update_idx {
-                let name = self.store.profiles[idx].name.clone();
-                self.store.profiles[idx].config = self.store.active_config.clone();
-                self.save_store();
-                self.toast(format!("Preset updated: {}", name));
-            }
-            if let Some(idx) = dupe_idx {
-                let src = self.store.profiles[idx].clone();
-                self.store.profiles.insert(
-                    idx + 1,
-                    SavedProfile {
-                        name: format!("{} (copy)", src.name),
-                        config: src.config,
-                    },
-                );
-                self.save_store();
-                self.toast("Preset duplicated.");
-            }
-            if let Some(idx) = rename_idx {
-                if let Some((ri, new_name)) = self.renaming_profile.take() {
-                    if ri == idx && !new_name.trim().is_empty() {
-                        self.store.profiles[idx].name = new_name.trim().to_string();
-                        self.save_store();
-                        self.toast("Preset renamed.");
+                if let Some(idx) = apply_idx {
+                    let name = self.store.profiles[idx].name.clone();
+                    self.store.active_config = self.store.profiles[idx].config.clone();
+                    self.dirty = true;
+                    self.toast(format!("Applied preset: {}", name));
+                }
+                if let Some(idx) = update_idx {
+                    let name = self.store.profiles[idx].name.clone();
+                    self.store.profiles[idx].config = self.store.active_config.clone();
+                    self.save_store();
+                    self.toast(format!("Preset updated: {}", name));
+                }
+                if let Some(idx) = dupe_idx {
+                    let src = self.store.profiles[idx].clone();
+                    self.store.profiles.insert(
+                        idx + 1,
+                        SavedProfile {
+                            name: format!("{} (copy)", src.name),
+                            config: src.config,
+                        },
+                    );
+                    self.save_store();
+                    self.toast("Preset duplicated.");
+                }
+                if let Some(idx) = rename_idx {
+                    if let Some((ri, new_name)) = self.renaming_profile.take() {
+                        if ri == idx && !new_name.trim().is_empty() {
+                            self.store.profiles[idx].name = new_name.trim().to_string();
+                            self.save_store();
+                            self.toast("Preset renamed.");
+                        }
                     }
                 }
-            }
-            if let Some(idx) = remove_idx {
-                self.modal = Some(w::ConfirmAction::DeleteProfile(idx));
-            }
-        });
+                if let Some(idx) = remove_idx {
+                    self.modal = Some(w::ConfirmAction::DeleteProfile(idx));
+                }
+            },
+        );
 
         card(ui, "Export / Import Configuration", None, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .button(format!("{}  Export .bat Script", egui_phosphor::regular::FILE_CODE))
+                    .button(format!(
+                        "{}  Export .bat Script",
+                        egui_phosphor::regular::FILE_CODE
+                    ))
                     .clicked()
                 {
                     self.export_bat();
@@ -262,10 +292,9 @@ impl BasaltStudioApp {
         {
             match serde_json::to_string_pretty(&self.store.profiles) {
                 Ok(json) => match fs::write(&path, json) {
-                    Ok(()) => self.toast(format!(
-                        "Exported {} preset(s).",
-                        self.store.profiles.len()
-                    )),
+                    Ok(()) => {
+                        self.toast(format!("Exported {} preset(s).", self.store.profiles.len()))
+                    }
                     Err(e) => self.toast_error(format!("Export failed: {}", e)),
                 },
                 Err(e) => self.toast_error(format!("Serialize failed: {}", e)),

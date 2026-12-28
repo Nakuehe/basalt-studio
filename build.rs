@@ -4,7 +4,8 @@ use std::process::Command;
 
 /// Locate rc.exe: MSVC toolset via vswhere, then the Windows SDK bins.
 fn find_rc_exe() -> Option<PathBuf> {
-    let vswhere = PathBuf::from(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe");
+    let vswhere =
+        PathBuf::from(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe");
     if vswhere.exists() {
         if let Ok(out) = Command::new(&vswhere)
             .args(["-latest", "-products", "*", "-property", "installationPath"])
@@ -68,9 +69,19 @@ fn main() {
         res_path.display().to_string(),
     ];
     let mut candidates: Vec<(String, Vec<String>)> = vec![
-        ("rc.exe".to_string(), vec!["/nologo".into(), format!("/fo{}", res_path.display()), "assets/app.rc".into()]),
+        (
+            "rc.exe".to_string(),
+            vec![
+                "/nologo".into(),
+                format!("/fo{}", res_path.display()),
+                "assets/app.rc".into(),
+            ],
+        ),
         ("windres".to_string(), windres_args.clone()),
-        ("x86_64-w64-mingw32-windres".to_string(), windres_args.clone()),
+        (
+            "x86_64-w64-mingw32-windres".to_string(),
+            windres_args.clone(),
+        ),
         ("i686-w64-mingw32-windres".to_string(), windres_args),
     ];
     // rc.exe is rarely on PATH: locate it through vswhere / the Windows SDK
@@ -79,13 +90,21 @@ fn main() {
             1,
             (
                 rc.to_string_lossy().to_string(),
-                vec!["/nologo".into(), format!("/fo{}", res_path.display()), "assets/app.rc".into()],
+                vec![
+                    "/nologo".into(),
+                    format!("/fo{}", res_path.display()),
+                    "assets/app.rc".into(),
+                ],
             ),
         );
     }
-    let ok = candidates
-        .iter()
-        .any(|(tool, args)| Command::new(tool).args(args).status().map(|s| s.success()).unwrap_or(false));
+    let ok = candidates.iter().any(|(tool, args)| {
+        Command::new(tool)
+            .args(args)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    });
 
     if ok && res_path.exists() {
         println!("cargo:rustc-link-arg-bins={}", res_path.display());

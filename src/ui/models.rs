@@ -28,7 +28,10 @@ impl BasaltStudioApp {
                     self.dirty = true;
                 }
                 if ui
-                    .button(format!("{}  Browse Folder", egui_phosphor::regular::FOLDER_OPEN))
+                    .button(format!(
+                        "{}  Browse Folder",
+                        egui_phosphor::regular::FOLDER_OPEN
+                    ))
                     .clicked()
                 {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -38,7 +41,10 @@ impl BasaltStudioApp {
                     }
                 }
                 if ui
-                    .button(format!("{}  Rescan", egui_phosphor::regular::ARROW_CLOCKWISE))
+                    .button(format!(
+                        "{}  Rescan",
+                        egui_phosphor::regular::ARROW_CLOCKWISE
+                    ))
                     .clicked()
                 {
                     self.models = scan_models_dir(&self.store.models_dir);
@@ -118,7 +124,10 @@ impl BasaltStudioApp {
                 self.model_sort = sort;
                 ui.add(
                     egui::TextEdit::singleline(&mut self.model_filter)
-                        .hint_text(format!("{}  Filter...", egui_phosphor::regular::MAGNIFYING_GLASS))
+                        .hint_text(format!(
+                            "{}  Filter...",
+                            egui_phosphor::regular::MAGNIFYING_GLASS
+                        ))
                         .desired_width(180.0),
                 );
             });
@@ -136,8 +145,12 @@ impl BasaltStudioApp {
             .map(|(i, _)| i)
             .collect();
         match sort.as_str() {
-            "size (largest)" => shown.sort_by(|a, b| self.models[*b].size_bytes.cmp(&self.models[*a].size_bytes)),
-            "size (smallest)" => shown.sort_by(|a, b| self.models[*a].size_bytes.cmp(&self.models[*b].size_bytes)),
+            "size (largest)" => {
+                shown.sort_by(|a, b| self.models[*b].size_bytes.cmp(&self.models[*a].size_bytes))
+            }
+            "size (smallest)" => {
+                shown.sort_by(|a, b| self.models[*a].size_bytes.cmp(&self.models[*b].size_bytes))
+            }
             _ => {}
         }
 
@@ -153,9 +166,12 @@ impl BasaltStudioApp {
             });
         } else if shown.is_empty() {
             ui.label(
-                RichText::new(format!("No model matches \"{}\".", self.model_filter.clone()))
-                    .size(12.0)
-                    .color(theme::TEXT_MUTED),
+                RichText::new(format!(
+                    "No model matches \"{}\".",
+                    self.model_filter.clone()
+                ))
+                .size(12.0)
+                .color(theme::TEXT_MUTED),
             );
         } else {
             let mut selected_path: Option<String> = None;
@@ -172,7 +188,11 @@ impl BasaltStudioApp {
                     })
                     .stroke(Stroke::new(
                         1.0_f32,
-                        if is_active { theme::ACCENT } else { theme::BORDER },
+                        if is_active {
+                            theme::ACCENT
+                        } else {
+                            theme::BORDER
+                        },
                     ))
                     .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::symmetric(12.0, 10.0))
@@ -182,7 +202,11 @@ impl BasaltStudioApp {
                             ui.label(
                                 RichText::new(egui_phosphor::regular::CUBE)
                                     .size(16.0)
-                                    .color(if is_active { theme::ACCENT } else { theme::TEXT_MUTED }),
+                                    .color(if is_active {
+                                        theme::ACCENT
+                                    } else {
+                                        theme::TEXT_MUTED
+                                    }),
                             );
                             ui.vertical(|ui| {
                                 ui.label(
@@ -192,22 +216,35 @@ impl BasaltStudioApp {
                                         .color(theme::TEXT_PRIMARY),
                                 );
                                 ui.label(
-                                    RichText::new(format!("{}  •  {}", format_bytes(m.size_bytes), m.path))
-                                        .size(11.0)
-                                        .color(theme::TEXT_MUTED),
+                                    RichText::new(format!(
+                                        "{}  •  {}",
+                                        format_bytes(m.size_bytes),
+                                        m.path
+                                    ))
+                                    .size(11.0)
+                                    .color(theme::TEXT_MUTED),
                                 );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if is_active {
-                                    badge(ui, "SELECTED", theme::GREEN.gamma_multiply(0.18), theme::GREEN);
+                                    badge(
+                                        ui,
+                                        "SELECTED",
+                                        theme::GREEN.gamma_multiply(0.18),
+                                        theme::GREEN,
+                                    );
                                 } else if ui
                                     .button(format!("{}  Select", egui_phosphor::regular::CHECK))
                                     .clicked()
                                 {
                                     selected_path = Some(m.path.clone());
                                 }
-                                if w::icon_button(ui, egui_phosphor::regular::FOLDER_OPEN, "Reveal in folder")
-                                    .clicked()
+                                if w::icon_button(
+                                    ui,
+                                    egui_phosphor::regular::FOLDER_OPEN,
+                                    "Reveal in folder",
+                                )
+                                .clicked()
                                 {
                                     reveal_path = Some(m.path.clone());
                                 }

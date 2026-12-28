@@ -1,4 +1,6 @@
-use egui::{Color32, FontData, FontDefinitions, FontFamily, Margin, Rounding, Stroke, Style, Visuals};
+use egui::{
+    Color32, FontData, FontDefinitions, FontFamily, Margin, Rounding, Stroke, Style, Visuals,
+};
 
 // Basalt console palette, aligned with basalt-desktop's UI constants
 // (BG 0x0e1114, FG 0xe9ecee, DIM 0x74777e, ACCENT 0xff7a3d, LINE 0x28313a)

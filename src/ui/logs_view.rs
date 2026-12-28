@@ -26,7 +26,10 @@ impl BasaltStudioApp {
                     .color(theme::TEXT_MUTED),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(format!("{}  Clear", egui_phosphor::regular::BROOM)).clicked() {
+                if ui
+                    .button(format!("{}  Clear", egui_phosphor::regular::BROOM))
+                    .clicked()
+                {
                     self.modal = Some(w::ConfirmAction::ClearLogs);
                 }
                 if ui
@@ -38,7 +41,10 @@ impl BasaltStudioApp {
                 {
                     self.export_logs();
                 }
-                if ui.button(format!("{}  Copy All", egui_phosphor::regular::COPY)).clicked() {
+                if ui
+                    .button(format!("{}  Copy All", egui_phosphor::regular::COPY))
+                    .clicked()
+                {
                     let all: String = self
                         .logs
                         .iter()
@@ -110,13 +116,28 @@ impl BasaltStudioApp {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 ui.label(
-                                    RichText::new(if entry.time.is_empty() { "--------" } else { &entry.time })
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(theme::TEXT_MUTED),
+                                    RichText::new(if entry.time.is_empty() {
+                                        "--------"
+                                    } else {
+                                        &entry.time
+                                    })
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(theme::TEXT_MUTED),
                                 );
-                                ui.label(RichText::new(tag).monospace().size(10.5).strong().color(color));
-                                ui.label(RichText::new(&entry.text).monospace().size(11.5).color(color));
+                                ui.label(
+                                    RichText::new(tag)
+                                        .monospace()
+                                        .size(10.5)
+                                        .strong()
+                                        .color(color),
+                                );
+                                ui.label(
+                                    RichText::new(&entry.text)
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(color),
+                                );
                             });
                         }
                     });

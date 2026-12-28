@@ -254,7 +254,11 @@ impl BasaltConfig {
 
     pub fn basalt_exe_path(&self) -> PathBuf {
         // the engine binary is basalt.exe on Windows, basalt elsewhere (CMake release layout: bin/)
-        let name = if cfg!(windows) { "basalt.exe" } else { "basalt" };
+        let name = if cfg!(windows) {
+            "basalt.exe"
+        } else {
+            "basalt"
+        };
         Path::new(self.basalt_dir.trim()).join("bin").join(name)
     }
 
@@ -377,7 +381,11 @@ impl BasaltConfig {
         if self.resident_experts {
             args.push("--resident-experts".to_string());
         }
-        Self::push_opt_str(&mut args, "--resident-budget-gib", &self.resident_budget_gib);
+        Self::push_opt_str(
+            &mut args,
+            "--resident-budget-gib",
+            &self.resident_budget_gib,
+        );
         if self.mmap_experts {
             args.push("--mmap-experts".to_string());
         }
@@ -394,7 +402,11 @@ impl BasaltConfig {
             args.push("--prompt-cache".to_string());
             args.push(self.prompt_cache.to_string());
         }
-        Self::push_opt_str(&mut args, "--checkpoint-pool-mib", &self.checkpoint_pool_mib);
+        Self::push_opt_str(
+            &mut args,
+            "--checkpoint-pool-mib",
+            &self.checkpoint_pool_mib,
+        );
         Self::push_opt_str(&mut args, "--prompt-cache-every", &self.prompt_cache_every);
         Self::push_opt_str(&mut args, "--prompt-cache-root", &self.prompt_cache_root);
         if self.conversation_cache_mib > 0 {
@@ -430,7 +442,11 @@ impl BasaltConfig {
             "--conversation-cache-disk-min-tokens",
             &self.conversation_cache_disk_min_tokens,
         );
-        Self::push_opt_str(&mut args, "--conversation-cache-dir", &self.conversation_cache_dir);
+        Self::push_opt_str(
+            &mut args,
+            "--conversation-cache-dir",
+            &self.conversation_cache_dir,
+        );
 
         // GPUs
         Self::push_opt_str(&mut args, "--gpu", &self.gpu);
@@ -523,11 +539,27 @@ impl BasaltConfig {
         Self::push_opt_str(&mut args, "--frequency-penalty", &self.frequency_penalty);
         Self::push_opt_str(&mut args, "--penalty-last-n", &self.penalty_last_n);
         Self::push_opt_str(&mut args, "--seed", &self.seed);
-        Self::push_opt_str(&mut args, "--thinking-temperature", &self.thinking_temperature);
+        Self::push_opt_str(
+            &mut args,
+            "--thinking-temperature",
+            &self.thinking_temperature,
+        );
         Self::push_opt_str(&mut args, "--reasoning-effort", &self.reasoning_effort);
-        Self::push_opt_str(&mut args, "--reasoning-budget-tokens", &self.reasoning_budget_tokens);
-        Self::push_opt_str(&mut args, "--thinking-loop-tokens", &self.thinking_loop_tokens);
-        Self::push_opt_str(&mut args, "--thinking-max-codeblocks", &self.thinking_max_codeblocks);
+        Self::push_opt_str(
+            &mut args,
+            "--reasoning-budget-tokens",
+            &self.reasoning_budget_tokens,
+        );
+        Self::push_opt_str(
+            &mut args,
+            "--thinking-loop-tokens",
+            &self.thinking_loop_tokens,
+        );
+        Self::push_opt_str(
+            &mut args,
+            "--thinking-max-codeblocks",
+            &self.thinking_max_codeblocks,
+        );
         Self::push_opt_str(&mut args, "--answer-room", &self.answer_room);
 
         // Extra raw CLI flags (supports simple quoted tokens)
@@ -550,7 +582,10 @@ impl BasaltConfig {
     pub fn export_bat(&self) -> String {
         let mut bat = String::new();
         bat.push_str("@echo off\r\nsetlocal\r\n\r\n");
-        bat.push_str(&format!("set \"BASALT_DIR={}\"\r\n", self.basalt_dir.trim()));
+        bat.push_str(&format!(
+            "set \"BASALT_DIR={}\"\r\n",
+            self.basalt_dir.trim()
+        ));
         bat.push_str("set \"BASALT=%BASALT_DIR%\\bin\\basalt.exe\"\r\n");
         bat.push_str(&format!("set \"MODEL={}\"\r\n", self.model_path.trim()));
         bat.push_str(&format!("set \"PORT={}\"\r\n", self.port));
@@ -582,13 +617,22 @@ impl BasaltConfig {
 
     pub fn export_basalt_json(&self) -> String {
         let mut entry = serde_json::Map::new();
-        entry.insert("model".into(), serde_json::Value::String(self.model_path.trim().to_string()));
+        entry.insert(
+            "model".into(),
+            serde_json::Value::String(self.model_path.trim().to_string()),
+        );
         if !self.alias.trim().is_empty() {
-            entry.insert("alias".into(), serde_json::Value::String(self.alias.trim().to_string()));
+            entry.insert(
+                "alias".into(),
+                serde_json::Value::String(self.alias.trim().to_string()),
+            );
         }
         entry.insert("max-context".into(), serde_json::json!(self.max_context));
         if !self.kv.trim().is_empty() {
-            entry.insert("kv".into(), serde_json::Value::String(self.kv.trim().to_string()));
+            entry.insert(
+                "kv".into(),
+                serde_json::Value::String(self.kv.trim().to_string()),
+            );
         }
         entry.insert("spec".into(), serde_json::json!(self.spec));
         if self.kv_resident > 0 {
@@ -598,20 +642,35 @@ impl BasaltConfig {
             entry.insert("max-running".into(), serde_json::json!(self.max_running));
         }
         if !self.gpu.trim().is_empty() {
-            entry.insert("gpu".into(), serde_json::Value::String(self.gpu.trim().to_string()));
+            entry.insert(
+                "gpu".into(),
+                serde_json::Value::String(self.gpu.trim().to_string()),
+            );
         }
         if !self.gpu_mode.trim().is_empty() {
-            entry.insert("gpu-mode".into(), serde_json::Value::String(self.gpu_mode.trim().to_string()));
+            entry.insert(
+                "gpu-mode".into(),
+                serde_json::Value::String(self.gpu_mode.trim().to_string()),
+            );
         }
         if !self.vision.trim().is_empty() && self.vision.trim() != "off" {
-            entry.insert("vision".into(), serde_json::Value::String(self.vision.trim().to_string()));
+            entry.insert(
+                "vision".into(),
+                serde_json::Value::String(self.vision.trim().to_string()),
+            );
         }
         if !self.reasoning_effort.trim().is_empty() {
-            entry.insert("reasoning-effort".into(), serde_json::Value::String(self.reasoning_effort.trim().to_string()));
+            entry.insert(
+                "reasoning-effort".into(),
+                serde_json::Value::String(self.reasoning_effort.trim().to_string()),
+            );
         }
 
         let mut server = serde_json::Map::new();
-        server.insert("host".into(), serde_json::Value::String(self.host.trim().to_string()));
+        server.insert(
+            "host".into(),
+            serde_json::Value::String(self.host.trim().to_string()),
+        );
         server.insert("port".into(), serde_json::json!(self.port));
         if self.debug {
             server.insert("debug".into(), serde_json::json!(true));
@@ -764,7 +823,10 @@ impl AppStore {
     /// Atomic save: write a .tmp beside the target, then rename into place.
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("config");
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config");
         let tmp = path.with_file_name(format!("{}.tmp", name));
         fs::write(&tmp, json).map_err(|e| e.to_string())?;
         if let Err(e) = fs::rename(&tmp, path) {
@@ -943,7 +1005,10 @@ mod tests {
             "--kv-resident",
             "--api-key",
         ] {
-            assert!(!args.iter().any(|a| a == flag), "default args must not contain {flag}");
+            assert!(
+                !args.iter().any(|a| a == flag),
+                "default args must not contain {flag}"
+            );
         }
     }
 

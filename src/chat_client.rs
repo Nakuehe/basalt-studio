@@ -76,7 +76,9 @@ pub fn fetch_models(base_url: &str, api_key: &str, tx: Sender<ChatEvent>) {
                         .and_then(|d| d.as_array())
                         .map(|arr| {
                             arr.iter()
-                                .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(String::from))
+                                .filter_map(|m| {
+                                    m.get("id").and_then(|i| i.as_str()).map(String::from)
+                                })
                                 .collect()
                         })
                         .unwrap_or_default();
@@ -84,12 +86,15 @@ pub fn fetch_models(base_url: &str, api_key: &str, tx: Sender<ChatEvent>) {
                     let _ = tx.send(ChatEvent::Models(names));
                 }
                 Err(e) => {
-                    let _ = tx
-                        .send(ChatEvent::ModelsError(format!("Bad /v1/models response: {e}")));
+                    let _ = tx.send(ChatEvent::ModelsError(format!(
+                        "Bad /v1/models response: {e}"
+                    )));
                 }
             },
             Err(e) => {
-                let _ = tx.send(ChatEvent::ModelsError(format!("Cannot read /v1/models: {e}")));
+                let _ = tx.send(ChatEvent::ModelsError(format!(
+                    "Cannot read /v1/models: {e}"
+                )));
             }
         },
         Err(ureq::Error::Status(code, r)) => {
@@ -114,7 +119,11 @@ pub fn spawn_chat(req: ChatRequest, tx: Sender<ChatEvent>, cancel: Arc<AtomicBoo
     });
 }
 
-fn stream_chat(req: ChatRequest, tx: Sender<ChatEvent>, cancel: Arc<AtomicBool>) -> Result<(), String> {
+fn stream_chat(
+    req: ChatRequest,
+    tx: Sender<ChatEvent>,
+    cancel: Arc<AtomicBool>,
+) -> Result<(), String> {
     let mut messages: Vec<Value> = Vec::new();
     if !req.system.trim().is_empty() {
         messages.push(json!({"role": "system", "content": req.system.trim()}));
@@ -197,7 +206,10 @@ fn stream_chat(req: ChatRequest, tx: Sender<ChatEvent>, cancel: Arc<AtomicBool>)
         if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
             usage = Some(Usage {
                 prompt_tokens: u.get("prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
-                completion_tokens: u.get("completion_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+                completion_tokens: u
+                    .get("completion_tokens")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0),
             });
         }
         if let Some(err) = v.get("error") {

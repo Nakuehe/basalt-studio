@@ -3,8 +3,8 @@
 
 use crate::{theme, Tab};
 use egui::{
-    Align, Align2, Area, Color32, FontId, Frame, Id, Layout, Margin, Order, Pos2, Rect,
-    Response, RichText, Rounding, Sense, Stroke, Vec2,
+    Align, Align2, Area, Color32, FontId, Frame, Id, Layout, Margin, Order, Pos2, Rect, Response,
+    RichText, Rounding, Sense, Stroke, Vec2,
 };
 use std::time::Instant;
 
@@ -21,7 +21,12 @@ pub(crate) fn card<R>(
         .inner_margin(Margin::same(14.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(14.5).strong().color(theme::TEXT_PRIMARY));
+            ui.label(
+                RichText::new(title)
+                    .size(14.5)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            );
             if let Some(sub) = subtitle {
                 ui.label(RichText::new(sub).size(11.5).color(theme::TEXT_MUTED));
             }
@@ -33,18 +38,19 @@ pub(crate) fn card<R>(
     inner
 }
 
-pub(crate) fn kv_row(ui: &mut egui::Ui, label: &str, hint: &str, widget: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn kv_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    hint: &str,
+    widget: impl FnOnce(&mut egui::Ui),
+) {
     ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            Vec2::new(220.0, 26.0),
-            Layout::top_down(Align::Min),
-            |ui| {
-                ui.label(RichText::new(label).size(12.5).color(theme::TEXT_PRIMARY));
-                if !hint.is_empty() {
-                    ui.label(RichText::new(hint).size(10.5).color(theme::TEXT_MUTED));
-                }
-            },
-        );
+        ui.allocate_ui_with_layout(Vec2::new(220.0, 26.0), Layout::top_down(Align::Min), |ui| {
+            ui.label(RichText::new(label).size(12.5).color(theme::TEXT_PRIMARY));
+            if !hint.is_empty() {
+                ui.label(RichText::new(hint).size(10.5).color(theme::TEXT_MUTED));
+            }
+        });
         ui.with_layout(Layout::left_to_right(Align::Center), widget);
     });
     ui.add_space(4.0);
@@ -53,7 +59,12 @@ pub(crate) fn kv_row(ui: &mut egui::Ui, label: &str, hint: &str, widget: impl Fn
 pub(crate) fn page_header(ui: &mut egui::Ui, icon: &str, title: &str, subtitle: &str) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(icon).size(20.0).color(theme::ACCENT));
-        ui.label(RichText::new(title).size(20.0).strong().color(theme::TEXT_PRIMARY));
+        ui.label(
+            RichText::new(title)
+                .size(20.0)
+                .strong()
+                .color(theme::TEXT_PRIMARY),
+        );
     });
     ui.label(RichText::new(subtitle).size(12.5).color(theme::TEXT_MUTED));
     ui.add_space(12.0);
@@ -77,7 +88,12 @@ pub(crate) fn stat_card(ui: &mut egui::Ui, title: &str, value: &str, sub: &str) 
         .inner_margin(Margin::same(12.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(10.0).strong().color(theme::TEXT_MUTED));
+            ui.label(
+                RichText::new(title)
+                    .size(10.0)
+                    .strong()
+                    .color(theme::TEXT_MUTED),
+            );
             ui.add_space(2.0);
             ui.label(
                 RichText::new(value)
@@ -107,12 +123,19 @@ pub(crate) fn nav_item(ui: &mut egui::Ui, current: &mut Tab, target: Tab, icon: 
     painter.rect_filled(rect, Rounding::same(7.0), bg);
     if active {
         painter.rect_filled(
-            Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 6.0), Vec2::new(3.0, rect.height() - 12.0)),
+            Rect::from_min_size(
+                rect.left_top() + Vec2::new(0.0, 6.0),
+                Vec2::new(3.0, rect.height() - 12.0),
+            ),
             Rounding::same(2.0),
             theme::ACCENT,
         );
     }
-    let icon_color = if active { theme::ACCENT } else { theme::TEXT_MUTED };
+    let icon_color = if active {
+        theme::ACCENT
+    } else {
+        theme::TEXT_MUTED
+    };
     painter.text(
         rect.left_center() + Vec2::new(12.0, 0.0),
         Align2::LEFT_CENTER,
@@ -145,7 +168,12 @@ pub(crate) fn meter(ui: &mut egui::Ui, label: &str, right: &str, fraction: f32, 
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(11.5).color(theme::TEXT_SECONDARY));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(right).size(11.5).monospace().color(theme::TEXT_PRIMARY));
+            ui.label(
+                RichText::new(right)
+                    .size(11.5)
+                    .monospace()
+                    .color(theme::TEXT_PRIMARY),
+            );
         });
     });
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
@@ -165,9 +193,13 @@ pub(crate) fn meter(ui: &mut egui::Ui, label: &str, right: &str, fraction: f32, 
 /// Read-only key/value line for info panels.
 pub(crate) fn info_row(ui: &mut egui::Ui, label: &str, value: &str, mono: bool) {
     ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(Vec2::new(180.0, 18.0), Layout::left_to_right(Align::Center), |ui| {
-            ui.label(RichText::new(label).size(12.0).color(theme::TEXT_MUTED));
-        });
+        ui.allocate_ui_with_layout(
+            Vec2::new(180.0, 18.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(RichText::new(label).size(12.0).color(theme::TEXT_MUTED));
+            },
+        );
         let rt = RichText::new(value).size(12.0).color(theme::TEXT_PRIMARY);
         let rt = if mono { rt.monospace() } else { rt };
         ui.label(rt);
@@ -325,7 +357,11 @@ pub(crate) enum ConfirmResult {
     Cancelled,
 }
 
-pub(crate) fn render_confirm(ctx: &egui::Context, action: &ConfirmAction, body: &str) -> ConfirmResult {
+pub(crate) fn render_confirm(
+    ctx: &egui::Context,
+    action: &ConfirmAction,
+    body: &str,
+) -> ConfirmResult {
     let (title, confirm_label, danger) = match action {
         ConfirmAction::ResetConfig => ("Reset configuration", "Reset", true),
         ConfirmAction::DeleteProfile(_) => ("Delete preset", "Delete", true),
@@ -361,7 +397,10 @@ pub(crate) fn render_confirm(ctx: &egui::Context, action: &ConfirmAction, body: 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let confirm_color = if danger { theme::RED } else { theme::ACCENT };
                     let btn = egui::Button::new(
-                        RichText::new(confirm_label).size(12.5).strong().color(Color32::WHITE),
+                        RichText::new(confirm_label)
+                            .size(12.5)
+                            .strong()
+                            .color(Color32::WHITE),
                     )
                     .fill(confirm_color)
                     .rounding(Rounding::same(7.0))
@@ -414,9 +453,8 @@ mod tests {
                 });
             }
             ctx.begin_pass(input);
-            let out = egui::CentralPanel::default().show(&ctx, |ui| {
-                ui.allocate_rect(widget_rect, Sense::click())
-            });
+            let out = egui::CentralPanel::default()
+                .show(&ctx, |ui| ui.allocate_rect(widget_rect, Sense::click()));
             render_toasts(&ctx, toasts);
             ctx.end_pass();
             if pass == 1 && !out.inner.is_pointer_button_down_on {

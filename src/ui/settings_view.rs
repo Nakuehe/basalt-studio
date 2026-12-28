@@ -26,8 +26,12 @@ impl BasaltStudioApp {
                     self.store.settings.ui_scale = (scale * 20.0).round() / 20.0;
                     self.dirty = true;
                 }
-                if w::icon_button(ui, egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE, "Reset to 1.0")
-                    .clicked()
+                if w::icon_button(
+                    ui,
+                    egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE,
+                    "Reset to 1.0",
+                )
+                .clicked()
                 {
                     self.store.settings.ui_scale = 1.0;
                     self.dirty = true;
@@ -41,55 +45,83 @@ impl BasaltStudioApp {
                 "Auto-save",
                 "Persist config ~1.5s after the last edit",
                 |ui| {
-                    if ui.checkbox(&mut self.store.settings.auto_save, "Auto-save changes").changed() {
+                    if ui
+                        .checkbox(&mut self.store.settings.auto_save, "Auto-save changes")
+                        .changed()
+                    {
                         self.dirty = true;
                     }
                 },
             );
-            kv_row(ui, "Confirm before stop", "Ask before killing a running server", |ui| {
-                if ui
-                    .checkbox(&mut self.store.settings.confirm_stop, "Show confirmation dialog")
-                    .changed()
-                {
-                    self.dirty = true;
-                }
-            });
-            kv_row(ui, "Console log limit", "Older lines are dropped past this count", |ui| {
-                let mut limit = self.store.settings.log_limit as i32;
-                if ui
-                    .add(egui::DragValue::new(&mut limit).speed(100).range(500..=50_000))
-                    .changed()
-                {
-                    self.store.settings.log_limit = limit as usize;
-                    self.pm.log_limit = limit.max(500) as usize;
-                    self.dirty = true;
-                }
-            });
+            kv_row(
+                ui,
+                "Confirm before stop",
+                "Ask before killing a running server",
+                |ui| {
+                    if ui
+                        .checkbox(
+                            &mut self.store.settings.confirm_stop,
+                            "Show confirmation dialog",
+                        )
+                        .changed()
+                    {
+                        self.dirty = true;
+                    }
+                },
+            );
+            kv_row(
+                ui,
+                "Console log limit",
+                "Older lines are dropped past this count",
+                |ui| {
+                    let mut limit = self.store.settings.log_limit as i32;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut limit)
+                                .speed(100)
+                                .range(500..=50_000),
+                        )
+                        .changed()
+                    {
+                        self.store.settings.log_limit = limit as usize;
+                        self.pm.log_limit = limit.max(500) as usize;
+                        self.dirty = true;
+                    }
+                },
+            );
         });
 
-        card(ui, "Data & Privacy", Some("Everything stays on this computer"), |ui| {
-            let cfg_path = AppStore::config_path();
-            info_row(ui, "Config file", &cfg_path.to_string_lossy(), true);
-            info_row(ui, "Chat history", "In memory only (export to keep)", false);
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button(format!("{}  Reveal config file", egui_phosphor::regular::FOLDER_OPEN))
-                    .clicked()
-                {
-                    crate::runner::reveal_file(&cfg_path.to_string_lossy());
-                }
-                if ui
-                    .button(format!(
-                        "{}  Reset app settings",
-                        egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE
-                    ))
-                    .clicked()
-                {
-                    self.modal = Some(w::ConfirmAction::ResetSettings);
-                }
-            });
-        });
+        card(
+            ui,
+            "Data & Privacy",
+            Some("Everything stays on this computer"),
+            |ui| {
+                let cfg_path = AppStore::config_path();
+                info_row(ui, "Config file", &cfg_path.to_string_lossy(), true);
+                info_row(ui, "Chat history", "In memory only (export to keep)", false);
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(format!(
+                            "{}  Reveal config file",
+                            egui_phosphor::regular::FOLDER_OPEN
+                        ))
+                        .clicked()
+                    {
+                        crate::runner::reveal_file(&cfg_path.to_string_lossy());
+                    }
+                    if ui
+                        .button(format!(
+                            "{}  Reset app settings",
+                            egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE
+                        ))
+                        .clicked()
+                    {
+                        self.modal = Some(w::ConfirmAction::ResetSettings);
+                    }
+                });
+            },
+        );
 
         card(ui, "Keyboard Shortcuts", None, |ui| {
             let rows: &[(&str, &str)] = &[
@@ -103,7 +135,12 @@ impl BasaltStudioApp {
             for (k, v) in rows {
                 ui.horizontal(|ui| {
                     ui.add_space(2.0);
-                    ui.label(RichText::new(*k).monospace().size(11.5).color(theme::ACCENT_HOVER));
+                    ui.label(
+                        RichText::new(*k)
+                            .monospace()
+                            .size(11.5)
+                            .color(theme::ACCENT_HOVER),
+                    );
                     ui.label(RichText::new(*v).size(12.0).color(theme::TEXT_SECONDARY));
                 });
                 ui.add_space(2.0);
@@ -116,13 +153,19 @@ impl BasaltStudioApp {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .button(format!("{}  Basalt engine", egui_phosphor::regular::GITHUB_LOGO))
+                    .button(format!(
+                        "{}  Basalt engine",
+                        egui_phosphor::regular::GITHUB_LOGO
+                    ))
                     .clicked()
                 {
                     open_url("https://github.com/jesdga95/basalt");
                 }
                 if ui
-                    .button(format!("{}  Basalt Studio repo", egui_phosphor::regular::GITHUB_LOGO))
+                    .button(format!(
+                        "{}  Basalt Studio repo",
+                        egui_phosphor::regular::GITHUB_LOGO
+                    ))
                     .clicked()
                 {
                     open_url("https://github.com/Nakuehe/basalt-studio");
@@ -136,9 +179,11 @@ impl BasaltStudioApp {
             });
             ui.add_space(4.0);
             ui.label(
-                RichText::new("MIT License — UI language inspired by the Basalt console & Basalt Desktop.")
-                    .size(11.0)
-                    .color(theme::TEXT_MUTED),
+                RichText::new(
+                    "MIT License — UI language inspired by the Basalt console & Basalt Desktop.",
+                )
+                .size(11.0)
+                .color(theme::TEXT_MUTED),
             );
         });
     }

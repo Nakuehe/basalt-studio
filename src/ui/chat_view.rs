@@ -257,46 +257,45 @@ impl ChatState {
             let mut keep = true;
             loop {
                 match rx.try_recv() {
-                    Ok(ev) => {
-                        match ev {
-                            ChatEvent::Delta { content, reasoning } => {
-                                if !content.is_empty() {
-                                    self.stats.deltas += 1;
-                                }
-                                if let Some(last) = self.messages.last_mut() {
-                                    if last.role == Role::Assistant {
-                                        last.content.push_str(&content);
-                                        last.reasoning.push_str(&reasoning);
-                                    }
+                    Ok(ev) => match ev {
+                        ChatEvent::Delta { content, reasoning } => {
+                            if !content.is_empty() {
+                                self.stats.deltas += 1;
+                            }
+                            if let Some(last) = self.messages.last_mut() {
+                                if last.role == Role::Assistant {
+                                    last.content.push_str(&content);
+                                    last.reasoning.push_str(&reasoning);
                                 }
                             }
-                            ChatEvent::Done { usage } => {
-                                self.streaming = false;
-                                keep = false;
-                                if let Some(u) = usage {
-                                    self.apply_usage(u);
-                                } else {
-                                    self.finish_stats();
-                                }
-                            }
-                            ChatEvent::Error(msg) => {
-                                self.streaming = false;
-                                keep = false;
-                                self.finish_stats();
-                                if let Some(last) = self.messages.last_mut() {
-                                    if last.role == Role::Assistant {
-                                        if last.content.is_empty() {
-                                            last.content = msg;
-                                        } else {
-                                            last.content.push_str(&format!("\n\n[stream error] {}", msg));
-                                        }
-                                        last.failed = true;
-                                    }
-                                }
-                            }
-                            _ => {}
                         }
-                    }
+                        ChatEvent::Done { usage } => {
+                            self.streaming = false;
+                            keep = false;
+                            if let Some(u) = usage {
+                                self.apply_usage(u);
+                            } else {
+                                self.finish_stats();
+                            }
+                        }
+                        ChatEvent::Error(msg) => {
+                            self.streaming = false;
+                            keep = false;
+                            self.finish_stats();
+                            if let Some(last) = self.messages.last_mut() {
+                                if last.role == Role::Assistant {
+                                    if last.content.is_empty() {
+                                        last.content = msg;
+                                    } else {
+                                        last.content
+                                            .push_str(&format!("\n\n[stream error] {}", msg));
+                                    }
+                                    last.failed = true;
+                                }
+                            }
+                        }
+                        _ => {}
+                    },
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                         self.streaming = false;
@@ -314,7 +313,10 @@ impl ChatState {
     fn apply_usage(&mut self, u: Usage) {
         self.stats.prompt_tokens = u.prompt_tokens;
         self.stats.completion_tokens = u.completion_tokens;
-        let elapsed = self.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+        let elapsed = self
+            .started
+            .map(|t| t.elapsed().as_secs_f32())
+            .unwrap_or(0.0);
         self.stats.elapsed_secs = elapsed;
         if elapsed > 0.05 && u.completion_tokens > 0 {
             self.stats.tok_per_sec = u.completion_tokens as f32 / elapsed;
@@ -324,7 +326,10 @@ impl ChatState {
     }
 
     fn finish_stats(&mut self) {
-        let elapsed = self.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+        let elapsed = self
+            .started
+            .map(|t| t.elapsed().as_secs_f32())
+            .unwrap_or(0.0);
         self.stats.elapsed_secs = elapsed;
         if self.stats.tok_per_sec <= 0.0 && elapsed > 0.05 {
             self.stats.tok_per_sec = self.stats.deltas as f32 / elapsed;
@@ -355,48 +360,83 @@ impl BasaltStudioApp {
 
         // header row: title + model picker + actions
         ui.horizontal(|ui| {
-            ui.label(RichText::new(egui_phosphor::regular::CHAT_TEXT).size(20.0).color(theme::ACCENT));
-            ui.label(RichText::new("Chat").size(20.0).strong().color(theme::TEXT_PRIMARY));
+            ui.label(
+                RichText::new(egui_phosphor::regular::CHAT_TEXT)
+                    .size(20.0)
+                    .color(theme::ACCENT),
+            );
+            ui.label(
+                RichText::new("Chat")
+                    .size(20.0)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            );
             ui.add_space(8.0);
             match &server_state {
                 ServerState::Running => {
                     if self.pm.health_loaded {
                         w::badge(ui, "READY", theme::GREEN.gamma_multiply(0.18), theme::GREEN);
                     } else {
-                        w::badge(ui, "LOADING MODEL", theme::AMBER.gamma_multiply(0.18), theme::AMBER);
+                        w::badge(
+                            ui,
+                            "LOADING MODEL",
+                            theme::AMBER.gamma_multiply(0.18),
+                            theme::AMBER,
+                        );
                     }
                 }
                 ServerState::Starting | ServerState::SyncingPython => {
-                    w::badge(ui, "STARTING", theme::AMBER.gamma_multiply(0.18), theme::AMBER);
+                    w::badge(
+                        ui,
+                        "STARTING",
+                        theme::AMBER.gamma_multiply(0.18),
+                        theme::AMBER,
+                    );
                 }
                 ServerState::Stopping => {
-                    w::badge(ui, "STOPPING", theme::TEXT_MUTED.gamma_multiply(0.2), theme::TEXT_MUTED);
+                    w::badge(
+                        ui,
+                        "STOPPING",
+                        theme::TEXT_MUTED.gamma_multiply(0.2),
+                        theme::TEXT_MUTED,
+                    );
                 }
                 ServerState::Error(_) => {
                     w::badge(ui, "ERROR", theme::RED.gamma_multiply(0.18), theme::RED);
                 }
                 ServerState::Stopped => {
-                    w::badge(ui, "STOPPED", theme::TEXT_MUTED.gamma_multiply(0.2), theme::TEXT_MUTED);
+                    w::badge(
+                        ui,
+                        "STOPPED",
+                        theme::TEXT_MUTED.gamma_multiply(0.2),
+                        theme::TEXT_MUTED,
+                    );
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if w::icon_button(ui, egui_phosphor::regular::GEAR_SIX, "Chat settings")
-                    .clicked()
-                {
+                if w::icon_button(ui, egui_phosphor::regular::GEAR_SIX, "Chat settings").clicked() {
                     self.chat.show_settings = !self.chat.show_settings;
                 }
-                if w::icon_button(ui, egui_phosphor::regular::ARROW_CLOCKWISE, "Refresh model list")
-                    .clicked()
+                if w::icon_button(
+                    ui,
+                    egui_phosphor::regular::ARROW_CLOCKWISE,
+                    "Refresh model list",
+                )
+                .clicked()
                 {
                     self.chat.request_models(&cfg);
                 }
-                if w::icon_button(ui, egui_phosphor::regular::FILE_MD, "Export chat as Markdown")
-                    .clicked()
+                if w::icon_button(
+                    ui,
+                    egui_phosphor::regular::FILE_MD,
+                    "Export chat as Markdown",
+                )
+                .clicked()
                 {
                     self.export_chat();
                 }
-                if w::icon_button(ui, egui_phosphor::regular::BROOM, "Clear conversation")
-                    .clicked() && !self.chat.messages.is_empty()
+                if w::icon_button(ui, egui_phosphor::regular::BROOM, "Clear conversation").clicked()
+                    && !self.chat.messages.is_empty()
                 {
                     self.modal = Some(w::ConfirmAction::ClearChat);
                 }
@@ -429,14 +469,22 @@ impl BasaltStudioApp {
             if self.chat.models_loading {
                 ui.spinner();
             }
-            if models.is_empty() && matches!(server_state, ServerState::Running) && !self.chat.models_loading {
+            if models.is_empty()
+                && matches!(server_state, ServerState::Running)
+                && !self.chat.models_loading
+            {
                 // lazily fetch the model list the first time chat is used while running
                 self.chat.request_models(&cfg);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.chat.streaming {
                     let tok_s = self.chat.stats.deltas as f32
-                        / self.chat.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(1.0).max(0.1);
+                        / self
+                            .chat
+                            .started
+                            .map(|t| t.elapsed().as_secs_f32())
+                            .unwrap_or(1.0)
+                            .max(0.1);
                     ui.label(
                         RichText::new(format!("Streaming… {:.0} tok/s", tok_s))
                             .size(11.5)
@@ -449,7 +497,11 @@ impl BasaltStudioApp {
                         RichText::new(format!(
                             "{:.1} tok/s • {} out • {} in • {:.1}s",
                             s.stats.tok_per_sec,
-                            if s.stats.completion_tokens > 0 { s.stats.completion_tokens } else { s.stats.deltas },
+                            if s.stats.completion_tokens > 0 {
+                                s.stats.completion_tokens
+                            } else {
+                                s.stats.deltas
+                            },
                             s.stats.prompt_tokens,
                             s.stats.elapsed_secs
                         ))
@@ -472,25 +524,43 @@ impl BasaltStudioApp {
 
         // settings panel
         if self.chat.show_settings {
-            card(ui, "Generation Settings", Some("Applied per chat request; empty = server default"), |ui| {
-                w::kv_row(ui, "System Prompt", "Prepended to every request", |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.chat.system_prompt)
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(2)
-                            .hint_text("You are a helpful assistant."),
+            card(
+                ui,
+                "Generation Settings",
+                Some("Applied per chat request; empty = server default"),
+                |ui| {
+                    w::kv_row(ui, "System Prompt", "Prepended to every request", |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.chat.system_prompt)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(2)
+                                .hint_text("You are a helpful assistant."),
+                        );
+                    });
+                    w::kv_row(ui, "Temperature", "e.g. 0.7", |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.chat.temperature)
+                                .hint_text("default")
+                                .desired_width(90.0),
+                        );
+                    });
+                    w::kv_row(ui, "Max Tokens", "Response cap", |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.chat.max_tokens)
+                                .hint_text("default")
+                                .desired_width(110.0),
+                        );
+                    });
+                    w::kv_row(
+                        ui,
+                        "Show Thinking",
+                        "Fold reasoning_content into a toggle",
+                        |ui| {
+                            ui.checkbox(&mut self.chat.show_thinking, "Display reasoning blocks");
+                        },
                     );
-                });
-                w::kv_row(ui, "Temperature", "e.g. 0.7", |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.chat.temperature).hint_text("default").desired_width(90.0));
-                });
-                w::kv_row(ui, "Max Tokens", "Response cap", |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.chat.max_tokens).hint_text("default").desired_width(110.0));
-                });
-                w::kv_row(ui, "Show Thinking", "Fold reasoning_content into a toggle", |ui| {
-                    ui.checkbox(&mut self.chat.show_thinking, "Display reasoning blocks");
-                });
-            });
+                },
+            );
         }
 
         if !matches!(server_state, ServerState::Running) && self.chat.messages.is_empty() {
@@ -517,7 +587,13 @@ impl BasaltStudioApp {
                     if ui.add(start).clicked() {
                         self.start_server();
                     }
-                    if ui.button(format!("{}  Server & API settings", egui_phosphor::regular::GLOBE)).clicked() {
+                    if ui
+                        .button(format!(
+                            "{}  Server & API settings",
+                            egui_phosphor::regular::GLOBE
+                        ))
+                        .clicked()
+                    {
                         self.tab = crate::Tab::ServerApi;
                     }
                 });
@@ -575,7 +651,11 @@ impl BasaltStudioApp {
                         .rounding(Rounding::same(7.0))
                         .inner_margin(Margin::symmetric(9.0, 5.0))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(egui_phosphor::regular::IMAGE).size(12.0).color(theme::BLUE));
+                            ui.label(
+                                RichText::new(egui_phosphor::regular::IMAGE)
+                                    .size(12.0)
+                                    .color(theme::BLUE),
+                            );
                             ui.label(RichText::new(name).size(11.5).color(theme::TEXT_SECONDARY));
                             if w::icon_button(ui, egui_phosphor::regular::X, "Remove").clicked() {
                                 remove = Some(i);
@@ -621,8 +701,12 @@ impl BasaltStudioApp {
 
                 ui.horizontal(|ui| {
                     // attach image
-                    if w::icon_button(ui, egui_phosphor::regular::PAPERCLIP, "Attach image (Vision)")
-                        .clicked()
+                    if w::icon_button(
+                        ui,
+                        egui_phosphor::regular::PAPERCLIP,
+                        "Attach image (Vision)",
+                    )
+                    .clicked()
                     {
                         self.attach_image();
                     }
@@ -633,7 +717,9 @@ impl BasaltStudioApp {
                         // edit eats the whole row and pushes send/stop past the window edge.
                         .desired_width((ui.available_width() - 48.0).max(120.0))
                         .desired_rows(2)
-                        .hint_text("Message your model…   (Enter sends • Shift+Enter newline • Esc stops)")
+                        .hint_text(
+                            "Message your model…   (Enter sends • Shift+Enter newline • Esc stops)",
+                        )
                         .frame(false);
                     ui.add(edit);
 
@@ -658,7 +744,11 @@ impl BasaltStudioApp {
                                     .size(16.0)
                                     .color(Color32::WHITE),
                             )
-                            .fill(if can_send { theme::ACCENT } else { theme::RAISED })
+                            .fill(if can_send {
+                                theme::ACCENT
+                            } else {
+                                theme::RAISED
+                            })
                             .stroke(Stroke::NONE)
                             .rounding(Rounding::same(8.0))
                             .min_size(Vec2::new(40.0, 36.0));
@@ -743,7 +833,11 @@ impl BasaltStudioApp {
                     })
                     .stroke(Stroke::new(
                         1.0_f32,
-                        if failed { theme::RED.gamma_multiply(0.5) } else { theme::BORDER_SOFT },
+                        if failed {
+                            theme::RED.gamma_multiply(0.5)
+                        } else {
+                            theme::BORDER_SOFT
+                        },
                     ))
                     .rounding(Rounding::same(10.0))
                     .inner_margin(Margin::symmetric(13.0, 10.0))
@@ -825,12 +919,18 @@ impl BasaltStudioApp {
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 2.0;
-                                if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy reply").clicked() {
+                                if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy reply")
+                                    .clicked()
+                                {
                                     ui.output_mut(|o| o.copied_text = msg.content.clone());
                                     self.toast("Reply copied.");
                                 }
-                                if w::icon_button(ui, egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE, "Regenerate")
-                                    .clicked()
+                                if w::icon_button(
+                                    ui,
+                                    egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE,
+                                    "Regenerate",
+                                )
+                                .clicked()
                                 {
                                     self.chat.regenerate(cfg);
                                 }
@@ -843,10 +943,7 @@ impl BasaltStudioApp {
 
     fn attach_image(&mut self) {
         let picked = rfd::FileDialog::new()
-            .add_filter(
-                "Images",
-                &["png", "jpg", "jpeg", "webp", "gif", "bmp"],
-            )
+            .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
             .pick_file();
         if let Some(path) = picked {
             match chat_client::image_data_url(&path) {
@@ -923,20 +1020,37 @@ fn render_text_block(ui: &mut egui::Ui, text: &str) {
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
                 ui.label(RichText::new("•").color(theme::ACCENT));
-                ui.add(egui::Label::new(inline_job(&trimmed[2..], theme::TEXT_PRIMARY, 12.5, false)).wrap());
+                ui.add(
+                    egui::Label::new(inline_job(&trimmed[2..], theme::TEXT_PRIMARY, 12.5, false))
+                        .wrap(),
+                );
             });
         } else if let Some((num, rest)) = split_numbered(trimmed) {
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
-                ui.label(RichText::new(format!("{}.", num)).monospace().size(12.5).color(theme::TEXT_SECONDARY));
+                ui.label(
+                    RichText::new(format!("{}.", num))
+                        .monospace()
+                        .size(12.5)
+                        .color(theme::TEXT_SECONDARY),
+                );
                 ui.add(egui::Label::new(inline_job(rest, theme::TEXT_PRIMARY, 12.5, false)).wrap());
             });
         } else if trimmed.starts_with("> ") {
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(3.0, 16.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, Rounding::same(1.5), theme::ACCENT);
-                ui.add(egui::Label::new(inline_job(&trimmed[2..], theme::TEXT_SECONDARY, 12.5, false)).wrap());
+                ui.painter()
+                    .rect_filled(rect, Rounding::same(1.5), theme::ACCENT);
+                ui.add(
+                    egui::Label::new(inline_job(
+                        &trimmed[2..],
+                        theme::TEXT_SECONDARY,
+                        12.5,
+                        false,
+                    ))
+                    .wrap(),
+                );
             });
         } else {
             ui.add(egui::Label::new(inline_job(trimmed, theme::TEXT_PRIMARY, 12.5, false)).wrap());
@@ -1039,7 +1153,9 @@ fn code_block(ui: &mut egui::Ui, code: &str, _lang: &str) {
                     }
                 });
             });
-            let scroll = ScrollArea::horizontal().auto_shrink([false, true]).max_width(ui.available_width());
+            let scroll = ScrollArea::horizontal()
+                .auto_shrink([false, true])
+                .max_width(ui.available_width());
             scroll.show(ui, |ui| {
                 ui.label(
                     RichText::new(code)
@@ -1084,7 +1200,11 @@ mod tests {
         let mut s = two_msg_state();
         s.streaming = true;
         s.edit_and_resend(0);
-        assert_eq!(s.messages.len(), 2, "messages must not be truncated mid-stream");
+        assert_eq!(
+            s.messages.len(),
+            2,
+            "messages must not be truncated mid-stream"
+        );
         assert_eq!(s.messages[0].role, Role::User);
         assert_eq!(s.messages[0].content, "hello");
         assert_eq!(s.messages[1].role, Role::Assistant);
@@ -1113,7 +1233,10 @@ mod tests {
 
         s.stop();
 
-        assert!(!s.streaming, "composer must return to send mode immediately");
+        assert!(
+            !s.streaming,
+            "composer must return to send mode immediately"
+        );
         assert!(s.rx.is_none(), "late stream events must be discarded");
         assert!(cancel.load(Ordering::SeqCst));
         // the worker's sender is dead, so it bails out on its next send

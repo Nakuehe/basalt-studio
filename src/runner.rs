@@ -155,8 +155,14 @@ impl ProcessManager {
     /// Config-only checks, mirroring basalt-desktop's "a switch checks the config first".
     pub fn preflight(cfg: &BasaltConfig) -> Vec<PreflightIssue> {
         let mut out = Vec::new();
-        let fatal = |m: String| PreflightIssue { fatal: true, message: m };
-        let warn = |m: String| PreflightIssue { fatal: false, message: m };
+        let fatal = |m: String| PreflightIssue {
+            fatal: true,
+            message: m,
+        };
+        let warn = |m: String| PreflightIssue {
+            fatal: false,
+            message: m,
+        };
 
         let dir = cfg.basalt_dir.trim();
         if dir.is_empty() {
@@ -231,12 +237,20 @@ impl ProcessManager {
         let mut fatal: Option<String> = None;
         for issue in Self::preflight(&cfg) {
             if issue.fatal {
-                push_log(logs, LogLevel::Error, format!("Preflight: {}", issue.message));
+                push_log(
+                    logs,
+                    LogLevel::Error,
+                    format!("Preflight: {}", issue.message),
+                );
                 if fatal.is_none() {
                     fatal = Some(issue.message);
                 }
             } else {
-                push_log(logs, LogLevel::Warn, format!("Preflight: {}", issue.message));
+                push_log(
+                    logs,
+                    LogLevel::Warn,
+                    format!("Preflight: {}", issue.message),
+                );
             }
         }
         if fatal.is_none() && !Self::port_available(cfg.port) {
@@ -643,7 +657,10 @@ fn kill_pid_tree(pid: u32) {
 }
 
 fn http_get(port: u16, path: &str, api_key: &str) -> Option<String> {
-    let addr = format!("127.0.0.1:{}", port).to_socket_addrs().ok()?.next()?;
+    let addr = format!("127.0.0.1:{}", port)
+        .to_socket_addrs()
+        .ok()?
+        .next()?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(450)).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(450)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(450)));
@@ -732,12 +749,16 @@ mod tests {
     // preflight returns early unless basalt_dir is an existing directory,
     // so each case needs a real temp dir to reach the checks it targets.
     fn temp_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("basalt-preflight-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("basalt-preflight-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
-    fn issue_containing<'a>(issues: &'a [PreflightIssue], needle: &str) -> Option<&'a PreflightIssue> {
+    fn issue_containing<'a>(
+        issues: &'a [PreflightIssue],
+        needle: &str,
+    ) -> Option<&'a PreflightIssue> {
         issues.iter().find(|i| i.message.contains(needle))
     }
 
@@ -750,7 +771,10 @@ mod tests {
         let issues = ProcessManager::preflight(&cfg);
         std::fs::remove_dir_all(&dir).ok();
         let issue = issue_containing(&issues, "kv_resident").expect("expected a kv_resident issue");
-        assert!(!issue.fatal, "kv_resident below 20480 must warn, not block start");
+        assert!(
+            !issue.fatal,
+            "kv_resident below 20480 must warn, not block start"
+        );
     }
 
     #[test]

@@ -102,10 +102,7 @@ impl HardwareMonitor {
                 thread::sleep(Duration::from_secs(2));
             }
         });
-        Self {
-            rx,
-            latest: None,
-        }
+        Self { rx, latest: None }
     }
 
     pub fn poll(&mut self) {
@@ -195,4 +192,3 @@ pub fn format_uptime(d: Duration) -> String {
         format!("{}s", s)
     }
 }
-
