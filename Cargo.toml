@@ -2,6 +2,7 @@
 name = "basalt-studio"
 version = "0.4.4"
 edition = "2021"
+rust-version = "1.95"
 description = "Lightweight native Rust UI launcher & configurator for Basalt LLM engine"
 
 [dependencies]
@@ -21,4 +22,5 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+# Keep the default unwind strategy: a panic in a background worker thread
+# (chat stream, health poller, hardware monitor) must not abort the whole app.

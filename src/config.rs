@@ -703,8 +703,8 @@ fn split_cli_tokens(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_quotes = false;
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
+    let chars = input.chars().peekable();
+    for c in chars {
         match c {
             '"' => in_quotes = !in_quotes,
             ' ' | '\t' | '\n' | '\r' if !in_quotes => {
@@ -873,7 +873,7 @@ pub fn scan_models_dir(dir: &str) -> Vec<ModelFileInfo> {
         return found;
     }
     collect_basalt_files(root, 0, &mut found);
-    found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    found.sort_by_key(|a| a.name.to_lowercase());
     found
 }
 
@@ -923,7 +923,7 @@ pub fn format_bytes(bytes: u64) -> String {
 pub fn format_context_short(tokens: u32) -> String {
     if tokens >= 1_048_576 {
         format!("{}M", tokens / 1_048_576)
-    } else if tokens >= 1024 && tokens % 1024 == 0 {
+    } else if tokens >= 1024 && tokens.is_multiple_of(1024) {
         format!("{}K", tokens / 1024)
     } else {
         tokens.to_string()

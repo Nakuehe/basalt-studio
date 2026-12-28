@@ -284,7 +284,7 @@ impl BasaltStudioApp {
                         .inner_margin(Margin::same(8.0))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new(&self.pm.health_raw.clone())
+                                RichText::new(self.pm.health_raw.clone())
                                     .monospace()
                                     .size(11.0)
                                     .color(theme::TEXT_MUTED),

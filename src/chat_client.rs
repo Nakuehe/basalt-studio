@@ -231,16 +231,15 @@ fn stream_chat(
                 .or_else(|| d.get("reasoning"))
                 .and_then(|c| c.as_str())
                 .unwrap_or("");
-            if !content.is_empty() || !reasoning.is_empty() {
-                if tx
+            if (!content.is_empty() || !reasoning.is_empty())
+                && tx
                     .send(ChatEvent::Delta {
                         content: content.to_string(),
                         reasoning: reasoning.to_string(),
                     })
                     .is_err()
-                {
-                    break; // UI gone
-                }
+            {
+                break; // UI gone
             }
         }
     }

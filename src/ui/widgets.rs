@@ -442,8 +442,10 @@ mod tests {
         let ctx = Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
         for pass in 0..2 {
-            let mut input = RawInput::default();
-            input.screen_rect = Some(screen);
+            let mut input = RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
             if pass == 1 {
                 input.events.push(Event::PointerButton {
                     pos,
@@ -456,7 +458,7 @@ mod tests {
             let out = egui::CentralPanel::default()
                 .show(&ctx, |ui| ui.allocate_rect(widget_rect, Sense::click()));
             render_toasts(&ctx, toasts);
-            ctx.end_pass();
+            let _ = ctx.end_pass();
             if pass == 1 && !out.inner.is_pointer_button_down_on {
                 return false;
             }

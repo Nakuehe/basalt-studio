@@ -761,9 +761,8 @@ impl BasaltStudioApp {
                 });
 
                 if send_now && !self.chat.streaming {
-                    match self.chat.send(&cfg) {
-                        Ok(()) => self.chat.follow = true,
-                        Err(_) => {}
+                    if let Ok(()) = self.chat.send(&cfg) {
+                        self.chat.follow = true
                     }
                 }
             });
@@ -1224,8 +1223,10 @@ mod tests {
 
     #[test]
     fn stop_severs_the_stream_and_unblocks_the_ui() {
-        let mut s = ChatState::default();
-        s.streaming = true;
+        let mut s = ChatState {
+            streaming: true,
+            ..Default::default()
+        };
         let (tx, rx) = std::sync::mpsc::channel::<ChatEvent>();
         s.rx = Some(rx);
         s.cancel = Arc::new(AtomicBool::new(false));

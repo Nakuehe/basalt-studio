@@ -765,9 +765,11 @@ mod tests {
     #[test]
     fn kv_resident_below_20480_warns_not_fatal() {
         let dir = temp_dir("kv");
-        let mut cfg = BasaltConfig::default();
-        cfg.basalt_dir = dir.to_string_lossy().to_string();
-        cfg.kv_resident = 10_000;
+        let cfg = BasaltConfig {
+            basalt_dir: dir.to_string_lossy().to_string(),
+            kv_resident: 10_000,
+            ..Default::default()
+        };
         let issues = ProcessManager::preflight(&cfg);
         std::fs::remove_dir_all(&dir).ok();
         let issue = issue_containing(&issues, "kv_resident").expect("expected a kv_resident issue");
@@ -780,9 +782,11 @@ mod tests {
     #[test]
     fn host_0000_without_key_warns() {
         let dir = temp_dir("host");
-        let mut cfg = BasaltConfig::default();
-        cfg.basalt_dir = dir.to_string_lossy().to_string();
-        cfg.host = "0.0.0.0".to_string();
+        let cfg = BasaltConfig {
+            basalt_dir: dir.to_string_lossy().to_string(),
+            host: "0.0.0.0".to_string(),
+            ..Default::default()
+        };
         let issues = ProcessManager::preflight(&cfg);
         std::fs::remove_dir_all(&dir).ok();
         let issue = issue_containing(&issues, "0.0.0.0").expect("expected a host issue");
@@ -792,9 +796,11 @@ mod tests {
     #[test]
     fn unbalanced_quote_in_extra_args_warns() {
         let dir = temp_dir("quote");
-        let mut cfg = BasaltConfig::default();
-        cfg.basalt_dir = dir.to_string_lossy().to_string();
-        cfg.extra_args = "--x \"abc".to_string();
+        let cfg = BasaltConfig {
+            basalt_dir: dir.to_string_lossy().to_string(),
+            extra_args: "--x \"abc".to_string(),
+            ..Default::default()
+        };
         let issues = ProcessManager::preflight(&cfg);
         std::fs::remove_dir_all(&dir).ok();
         let issue = issue_containing(&issues, "unbalanced quote").expect("expected a quote issue");
@@ -803,8 +809,10 @@ mod tests {
 
     #[test]
     fn empty_basalt_dir_is_fatal() {
-        let mut cfg = BasaltConfig::default();
-        cfg.basalt_dir = String::new();
+        let cfg = BasaltConfig {
+            basalt_dir: String::new(),
+            ..Default::default()
+        };
         let issues = ProcessManager::preflight(&cfg);
         assert!(
             issues.iter().any(|i| i.fatal),

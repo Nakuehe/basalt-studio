@@ -64,7 +64,7 @@ impl HardwareMonitor {
                 sys.refresh_cpu_usage();
                 sys.refresh_memory();
 
-                if tick % 5 == 0 {
+                if tick.is_multiple_of(5) {
                     if let Ok(disks) = Disks::new_with_refreshed_list() {
                         disk_list = disks
                             .iter()
