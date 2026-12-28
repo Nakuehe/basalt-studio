@@ -2,6 +2,28 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Host a local client should connect to when the engine is bound to `host`.
+/// Wildcard bind addresses (`""`, `0.0.0.0`, `::`) map to loopback; every other
+/// host (LAN IP, hostname) is used as-is so remote binds stay reachable.
+pub fn probe_host(host: &str) -> String {
+    let h = host.trim().trim_start_matches('[').trim_end_matches(']');
+    match h {
+        "" | "0.0.0.0" => "127.0.0.1".to_string(),
+        "::" => "::1".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// `probe_host` formatted for a URL (IPv6 literals wrapped in brackets).
+pub fn url_host(host: &str) -> String {
+    let h = probe_host(host);
+    if h.contains(':') && !h.starts_with('[') {
+        format!("[{h}]")
+    } else {
+        h
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BasaltConfig {
@@ -271,12 +293,12 @@ impl BasaltConfig {
     }
 
     pub fn local_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
+        format!("http://{}:{}", url_host(&self.host), self.port)
     }
 
     #[allow(dead_code)]
     pub fn health_url(&self) -> String {
-        format!("http://127.0.0.1:{}/health", self.port)
+        format!("http://{}:{}/health", url_host(&self.host), self.port)
     }
 
     /// The key the server will actually accept: first line of `api_key_file`
@@ -725,6 +747,11 @@ fn split_cli_tokens(input: &str) -> Vec<String> {
 pub struct SavedProfile {
     pub name: String,
     pub config: BasaltConfig,
+    /// Stable identity used to target the right preset even when the list
+    /// changes while a confirmation dialog is open. Assigned on load for old
+    /// files that predate this field (`id == 0`).
+    #[serde(default)]
+    pub id: u64,
 }
 
 /// App-level behavior settings (independent of the engine config).
@@ -782,23 +809,49 @@ impl Default for AppStore {
             settings: AppSettings::default(),
             profiles: vec![
                 SavedProfile {
+                    id: 1,
                     name: "Fast (128K • int8)".to_string(),
                     config: base,
                 },
                 SavedProfile {
+                    id: 2,
                     name: "Balanced (256K • int8)".to_string(),
                     config: balanced,
                 },
                 SavedProfile {
+                    id: 3,
                     name: "Full Context (1M • int8)".to_string(),
                     config: max_ctx,
                 },
                 SavedProfile {
+                    id: 4,
                     name: "Ultra Low VRAM (1M • nvfp4)".to_string(),
                     config: ultra_low_vram,
                 },
             ],
         }
+    }
+}
+
+/// First free backup path for a config file that failed to parse: `<name>.bak`
+/// when free, otherwise a timestamped, never-overwriting `<name>.<stamp>-N.bak`.
+fn unique_backup_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "config".to_string());
+    let first = path.with_file_name(format!("{name}.bak"));
+    if !first.exists() {
+        return first;
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let mut n = 1u32;
+    loop {
+        let candidate = path.with_file_name(format!("{name}.{stamp}-{n}.bak"));
+        if !candidate.exists() {
+            return candidate;
+        }
+        n += 1;
     }
 }
 
@@ -812,8 +865,28 @@ impl AppStore {
         PathBuf::from("basalt_studio_config.json")
     }
 
-    pub fn load() -> Self {
-        Self::load_from(&Self::config_path())
+    /// Next unused preset id (max + 1).
+    pub fn next_profile_id(&self) -> u64 {
+        self.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1
+    }
+
+    /// Give every preset a unique, non-zero id. Old config files have no ids
+    /// (serde default 0); imported libraries may carry colliding ids.
+    pub fn normalize_profiles(&mut self) {
+        let mut next = self.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+        let mut seen = std::collections::HashSet::new();
+        for p in &mut self.profiles {
+            if p.id == 0 || !seen.insert(p.id) {
+                p.id = next;
+                next += 1;
+                seen.insert(p.id);
+            }
+        }
+    }
+
+    /// Load the store, returning a user-facing warning when something went wrong.
+    pub fn load() -> (Self, Option<String>) {
+        Self::load_with_report(&Self::config_path())
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -822,6 +895,11 @@ impl AppStore {
 
     /// Atomic save: write a .tmp beside the target, then rename into place.
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         let name = path
             .file_name()
@@ -836,24 +914,59 @@ impl AppStore {
         Ok(())
     }
 
-    /// A corrupt file is preserved as `<name>.bak`; a missing file falls back to defaults + best-effort save.
+    #[allow(dead_code)]
     pub fn load_from(path: &Path) -> Self {
+        Self::load_with_report(path).0
+    }
+
+    /// Load the store without ever clobbering a file it could not understand.
+    ///
+    /// - missing file → defaults, saved (best effort) so the next launch has a file
+    /// - valid file → parsed, preset ids normalized
+    /// - unreadable / non-UTF-8 → defaults kept in memory only, file left untouched
+    /// - corrupt JSON → file renamed to a unique backup (never overwriting an
+    ///   older `.bak`), defaults kept in memory only; nothing is written until
+    ///   the user (or auto-save) actually changes something
+    pub fn load_with_report(path: &Path) -> (Self, Option<String>) {
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
-            Err(_) => {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let store = Self::default();
-                let _ = store.save_to(path);
-                return store;
+                let warning = store
+                    .save_to(path)
+                    .err()
+                    .map(|err| format!("Could not create config {}: {err}", path.display()));
+                return (store, warning);
+            }
+            Err(e) => {
+                let store = Self::default();
+                let warning = Some(format!(
+                    "Could not read config {}: {e}. Using defaults in memory; the file was left untouched.",
+                    path.display()
+                ));
+                return (store, warning);
             }
         };
         match serde_json::from_str::<AppStore>(&text) {
-            Ok(store) => store,
-            Err(_) => {
-                if let Some(name) = path.file_name() {
-                    let bak = path.with_file_name(format!("{}.bak", name.to_string_lossy()));
-                    let _ = fs::rename(path, bak);
-                }
-                Self::default()
+            Ok(mut store) => {
+                store.normalize_profiles();
+                (store, None)
+            }
+            Err(e) => {
+                let store = Self::default();
+                let backup = unique_backup_path(path);
+                let warning = match fs::rename(path, &backup) {
+                    Ok(()) => Some(format!(
+                        "Config {} was invalid ({e}); backed up to {}. Using defaults in memory.",
+                        path.display(),
+                        backup.display()
+                    )),
+                    Err(rename_err) => Some(format!(
+                        "Config {} is invalid ({e}) and could not be backed up ({rename_err}). The file was left untouched; using defaults in memory.",
+                        path.display()
+                    )),
+                };
+                (store, warning)
             }
         }
     }
@@ -1035,5 +1148,127 @@ mod tests {
             split_cli_tokens("--x \"abc"),
             vec!["--x".to_string(), "abc".to_string()]
         );
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("basalt-config-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn load_missing_file_creates_defaults() {
+        let dir = test_dir("missing");
+        let path = dir.join("store.json");
+        let (store, warning) = AppStore::load_with_report(&path);
+        assert!(warning.is_none(), "{warning:?}");
+        assert!(path.exists(), "missing config should be created");
+        assert_eq!(store.active_config.port, 8080);
+        assert!(store.profiles.iter().all(|p| p.id != 0));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn load_non_utf8_leaves_file_untouched_and_warns() {
+        let dir = test_dir("nonutf8");
+        let path = dir.join("store.json");
+        let garbage = [0xffu8, 0xfe, 0x00, 0x7b, 0x80];
+        fs::write(&path, garbage).unwrap();
+        let (store, warning) = AppStore::load_with_report(&path);
+        assert!(warning.is_some(), "must surface a warning");
+        assert!(!store.profiles.is_empty());
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            garbage,
+            "unreadable config must never be overwritten or renamed"
+        );
+        assert!(!dir.join("store.json.bak").exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn double_corrupt_keeps_both_backups() {
+        let dir = test_dir("double-bak");
+        let path = dir.join("store.json");
+        fs::write(&path, "first corrupt").unwrap();
+        let (_, w1) = AppStore::load_with_report(&path);
+        assert!(w1.is_some());
+        assert!(!path.exists());
+        fs::write(&path, "second corrupt").unwrap();
+        let (_, w2) = AppStore::load_with_report(&path);
+        assert!(w2.is_some());
+        let backups: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".bak"))
+            .collect();
+        assert_eq!(
+            backups.len(),
+            2,
+            "each corrupt file gets its own backup: {backups:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("store.json.bak")).unwrap(),
+            "first corrupt"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn old_profiles_without_ids_get_unique_nonzero_ids() {
+        let dir = test_dir("old-ids");
+        let path = dir.join("store.json");
+        let mut value = serde_json::to_value(AppStore::default()).unwrap();
+        for p in value["profiles"].as_array_mut().unwrap() {
+            p.as_object_mut().unwrap().remove("id");
+        }
+        fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+        let (store, warning) = AppStore::load_with_report(&path);
+        assert!(warning.is_none());
+        let ids: Vec<u64> = store.profiles.iter().map(|p| p.id).collect();
+        assert!(ids.iter().all(|&id| id != 0));
+        let unique: std::collections::HashSet<u64> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), ids.len(), "ids must be unique: {ids:?}");
+        assert_eq!(store.next_profile_id(), ids.iter().max().unwrap() + 1);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn colliding_profile_ids_are_renumbered() {
+        let mut store = AppStore::default();
+        store.profiles.push(SavedProfile {
+            id: 1,
+            name: "Copy".into(),
+            config: BasaltConfig::default_generic(),
+        });
+        store.normalize_profiles();
+        let unique: std::collections::HashSet<u64> = store.profiles.iter().map(|p| p.id).collect();
+        assert_eq!(unique.len(), store.profiles.len());
+        assert!(store.profiles.iter().all(|p| p.id != 0));
+    }
+
+    #[test]
+    fn probe_host_maps_wildcards_to_loopback() {
+        assert_eq!(probe_host(""), "127.0.0.1");
+        assert_eq!(probe_host("0.0.0.0"), "127.0.0.1");
+        assert_eq!(probe_host("::"), "::1");
+        assert_eq!(probe_host("[::]"), "::1");
+        assert_eq!(probe_host(" 127.0.0.2 "), "127.0.0.2");
+        assert_eq!(probe_host("192.168.1.20"), "192.168.1.20");
+        assert_eq!(url_host("::"), "[::1]");
+        assert_eq!(url_host("0.0.0.0"), "127.0.0.1");
+        assert_eq!(url_host("192.168.1.20"), "192.168.1.20");
+    }
+
+    #[test]
+    fn local_url_follows_configured_host() {
+        let mut cfg = BasaltConfig::default_generic();
+        cfg.port = 9123;
+        cfg.host = "0.0.0.0".into();
+        assert_eq!(cfg.local_url(), "http://127.0.0.1:9123");
+        cfg.host = "192.168.1.20".into();
+        assert_eq!(cfg.local_url(), "http://192.168.1.20:9123");
     }
 }

@@ -32,7 +32,9 @@ impl BasaltStudioApp {
                 {
                     let name = self.new_profile_name.trim().to_string();
                     if !name.is_empty() {
+                        let id = self.store.next_profile_id();
                         self.store.profiles.push(SavedProfile {
+                            id,
                             name: name.clone(),
                             config: self.store.active_config.clone(),
                         });
@@ -171,7 +173,7 @@ impl BasaltStudioApp {
                 if let Some(idx) = apply_idx {
                     let name = self.store.profiles[idx].name.clone();
                     self.store.active_config = self.store.profiles[idx].config.clone();
-                    self.dirty = true;
+                    self.mark_dirty();
                     self.toast(format!("Applied preset: {}", name));
                 }
                 if let Some(idx) = update_idx {
@@ -182,9 +184,11 @@ impl BasaltStudioApp {
                 }
                 if let Some(idx) = dupe_idx {
                     let src = self.store.profiles[idx].clone();
+                    let id = self.store.next_profile_id();
                     self.store.profiles.insert(
                         idx + 1,
                         SavedProfile {
+                            id,
                             name: format!("{} (copy)", src.name),
                             config: src.config,
                         },
@@ -202,7 +206,7 @@ impl BasaltStudioApp {
                     }
                 }
                 if let Some(idx) = remove_idx {
-                    self.modal = Some(w::ConfirmAction::DeleteProfile(idx));
+                    self.modal = Some(w::ConfirmAction::DeleteProfile(self.store.profiles[idx].id));
                 }
             },
         );
@@ -320,6 +324,7 @@ impl BasaltStudioApp {
                                 let imported_name = format!("{} (imported)", p.name);
                                 if !self.store.profiles.iter().any(|e| e.name == imported_name) {
                                     self.store.profiles.push(SavedProfile {
+                                        id: 0,
                                         name: imported_name,
                                         config: p.config,
                                     });
@@ -327,6 +332,8 @@ impl BasaltStudioApp {
                                 }
                             }
                         }
+                        // Ids from another library can collide with ours.
+                        self.store.normalize_profiles();
                         self.save_store();
                         self.toast(format!("Imported {} preset(s).", n));
                     }

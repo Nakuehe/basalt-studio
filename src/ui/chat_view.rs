@@ -54,6 +54,12 @@ pub struct ChatState {
     pub models: Vec<String>,
     pub models_error: Option<String>,
     pub models_loading: bool,
+    /// Run id for which an automatic model-list fetch was already attempted.
+    pub models_auto_run: u64,
+    /// Last engine run id seen; a new run re-arms the automatic fetch.
+    pub models_seen_run: u64,
+    /// Model path the current `models` list and selection belong to.
+    pub models_model_path: String,
     pub selected_model: String,
     pub system_prompt: String,
     pub temperature: String,
@@ -78,6 +84,9 @@ impl Default for ChatState {
             models: Vec::new(),
             models_error: None,
             models_loading: false,
+            models_auto_run: 0,
+            models_seen_run: 0,
+            models_model_path: String::new(),
             selected_model: String::new(),
             system_prompt: String::new(),
             temperature: String::new(),
@@ -104,6 +113,40 @@ impl ChatState {
             .and_then(|s| s.to_str())
             .unwrap_or("basalt")
             .to_string()
+    }
+
+    /// Keep model-list state in sync with the engine lifecycle:
+    /// - a new engine run re-arms the one-shot automatic fetch and clears a
+    ///   previous error (so a failed/slow first run gets retried on restart);
+    /// - a different model file drops the cached list and selection.
+    pub fn sync_engine(&mut self, run_id: u64, model_path: &str) {
+        let path = model_path.trim();
+        if path != self.models_model_path {
+            self.models_model_path = path.to_string();
+            self.models.clear();
+            self.selected_model.clear();
+            self.models_error = None;
+            self.models_auto_run = 0;
+            self.models_seen_run = 0;
+            self.models_loading = false;
+            self.models_rx = None;
+        }
+        if run_id != self.models_seen_run {
+            self.models_seen_run = run_id;
+            self.models_auto_run = 0;
+            self.models_error = None;
+        }
+    }
+
+    /// True while the engine is Running and the list for this run should be
+    /// fetched once. Never re-fires after an error or an empty answer until the
+    /// run or model changes (or the user hits Refresh).
+    pub fn wants_auto_models(&self, running: bool, run_id: u64) -> bool {
+        running
+            && !self.models_loading
+            && self.models.is_empty()
+            && self.models_error.is_none()
+            && self.models_auto_run != run_id
     }
 
     pub fn request_models(&mut self, cfg: &BasaltConfig) {
@@ -230,7 +273,11 @@ impl ChatState {
                 match rx.try_recv() {
                     Ok(ChatEvent::Models(names)) => {
                         self.models_loading = false;
-                        if self.selected_model.trim().is_empty() && !names.is_empty() {
+                        if !names.is_empty()
+                            && !names.iter().any(|n| n == self.selected_model.trim())
+                        {
+                            // Also replaces a stale selection left over from a
+                            // previous model / server run.
                             self.selected_model = names[0].clone();
                         }
                         self.models = names;
@@ -298,8 +345,24 @@ impl ChatState {
                     },
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        // The worker vanished without sending Done/Error (server
+                        // crashed, connection dropped, thread panicked). Never
+                        // leave an empty assistant bubble that looks successful.
                         self.streaming = false;
                         keep = false;
+                        self.finish_stats();
+                        if let Some(last) = self.messages.last_mut() {
+                            if last.role == Role::Assistant {
+                                if last.content.is_empty() {
+                                    last.content = "The stream ended unexpectedly (the server closed the connection).".into();
+                                } else {
+                                    last.content.push_str(
+                                        "\n\n[stream error] connection closed unexpectedly",
+                                    );
+                                }
+                                last.failed = true;
+                            }
+                        }
                         break;
                     }
                 }
@@ -357,6 +420,8 @@ impl BasaltStudioApp {
     pub(crate) fn ui_chat(&mut self, ui: &mut egui::Ui) {
         let cfg = self.store.active_config.clone();
         let server_state = self.pm.state.clone();
+        let run_id = self.pm.current_run();
+        self.chat.sync_engine(run_id, &cfg.model_path);
 
         // header row: title + model picker + actions
         ui.horizontal(|ui| {
@@ -424,6 +489,9 @@ impl BasaltStudioApp {
                 )
                 .clicked()
                 {
+                    // A manual refresh counts as this run's fetch: an empty
+                    // answer must not immediately re-trigger the auto-fetch.
+                    self.chat.models_auto_run = run_id;
                     self.chat.request_models(&cfg);
                 }
                 if w::icon_button(
@@ -469,11 +537,14 @@ impl BasaltStudioApp {
             if self.chat.models_loading {
                 ui.spinner();
             }
-            if models.is_empty()
-                && matches!(server_state, ServerState::Running)
-                && !self.chat.models_loading
+            if self
+                .chat
+                .wants_auto_models(matches!(server_state, ServerState::Running), run_id)
             {
-                // lazily fetch the model list the first time chat is used while running
+                // Lazily fetch the model list once per engine run. A failed or
+                // empty answer is not retried automatically (the old code
+                // re-fired /v1/models every frame, hammering the server).
+                self.chat.models_auto_run = run_id;
                 self.chat.request_models(&cfg);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1242,5 +1313,129 @@ mod tests {
         assert!(cancel.load(Ordering::SeqCst));
         // the worker's sender is dead, so it bails out on its next send
         assert!(tx.send(ChatEvent::Done { usage: None }).is_err());
+    }
+
+    #[test]
+    fn auto_models_fetch_runs_once_per_run_and_recovers_on_next_run() {
+        let mut s = ChatState::default();
+        assert!(!s.wants_auto_models(false, 0), "only fetch while running");
+
+        s.sync_engine(1, "");
+        assert!(s.wants_auto_models(true, 1));
+        // ui_chat marks the attempt before firing the request.
+        s.models_auto_run = 1;
+        assert!(
+            !s.wants_auto_models(true, 1),
+            "an empty result must not re-trigger the fetch on every frame"
+        );
+
+        // A failed fetch is remembered and never auto-retried for this run.
+        s.models_error = Some("connection refused".into());
+        s.models_auto_run = 0;
+        assert!(!s.wants_auto_models(true, 1));
+        assert!(
+            !s.wants_auto_models(true, 1),
+            "error must not auto-retry in a loop"
+        );
+
+        // Restarting the engine (new run id) clears the error and re-arms.
+        s.sync_engine(2, "");
+        assert!(s.models_error.is_none());
+        assert!(s.wants_auto_models(true, 2));
+    }
+
+    #[test]
+    fn changing_model_path_clears_models_and_selection() {
+        let mut s = ChatState::default();
+        s.sync_engine(1, "C:/models/a.basalt");
+        s.models = vec!["a".into()];
+        s.selected_model = "a".into();
+        s.models_error = Some("boom".into());
+        s.models_auto_run = 1;
+
+        s.sync_engine(1, "C:/models/b.basalt");
+        assert!(s.models.is_empty());
+        assert!(s.selected_model.is_empty());
+        assert!(s.models_error.is_none());
+        assert!(s.wants_auto_models(true, 1));
+    }
+
+    #[test]
+    fn fetching_models_replaces_stale_selection() {
+        let mut s = ChatState {
+            selected_model: "ghost-model".into(),
+            models_loading: true,
+            ..Default::default()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(ChatEvent::Models(vec!["real-a".into(), "real-b".into()]))
+            .unwrap();
+        s.models_rx = Some(rx);
+        s.poll();
+        assert_eq!(s.models, vec!["real-a".to_string(), "real-b".to_string()]);
+        assert_eq!(s.selected_model, "real-a");
+        assert!(!s.models_loading);
+        drop(tx);
+    }
+
+    fn empty_assistant_msg() -> ChatMessage {
+        ChatMessage {
+            role: Role::Assistant,
+            content: String::new(),
+            reasoning: String::new(),
+            images: Vec::new(),
+            image_names: Vec::new(),
+            failed: false,
+            thinking_open: false,
+        }
+    }
+
+    #[test]
+    fn disconnected_stream_marks_empty_reply_failed() {
+        let mut s = ChatState {
+            streaming: true,
+            ..Default::default()
+        };
+        s.messages.push(empty_assistant_msg());
+        let (tx, rx) = std::sync::mpsc::channel::<ChatEvent>();
+        s.rx = Some(rx);
+        drop(tx); // worker died without sending Done/Error
+
+        s.poll();
+        assert!(!s.streaming, "UI must leave streaming mode");
+        let last = s.messages.last().unwrap();
+        assert!(last.failed, "message must be flagged as failed");
+        assert!(
+            last.content.contains("unexpectedly"),
+            "empty bubble must explain what happened: {:?}",
+            last.content
+        );
+        assert!(s.stats.elapsed_secs >= 0.0);
+    }
+
+    #[test]
+    fn disconnected_stream_keeps_partial_text_and_appends_error() {
+        let mut s = ChatState {
+            streaming: true,
+            ..Default::default()
+        };
+        let mut msg = empty_assistant_msg();
+        msg.content = "partial answer".into();
+        s.messages.push(msg);
+        let (tx, rx) = std::sync::mpsc::channel::<ChatEvent>();
+        s.rx = Some(rx);
+        tx.send(ChatEvent::Delta {
+            content: "partial answer".into(),
+            reasoning: String::new(),
+        })
+        .unwrap();
+        drop(tx);
+
+        s.poll();
+        assert!(!s.streaming);
+        let last = s.messages.last().unwrap();
+        assert!(last.failed);
+        assert!(last.content.starts_with("partial answer"));
+        assert!(last.content.contains("[stream error]"));
     }
 }

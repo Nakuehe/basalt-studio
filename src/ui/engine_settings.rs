@@ -239,7 +239,7 @@ impl BasaltStudioApp {
         );
 
         if changed {
-            self.dirty = true;
+            self.mark_dirty();
         }
     }
 
@@ -407,7 +407,7 @@ impl BasaltStudioApp {
         });
 
         if changed {
-            self.dirty = true;
+            self.mark_dirty();
         }
     }
 
@@ -607,7 +607,7 @@ impl BasaltStudioApp {
         });
 
         if changed {
-            self.dirty = true;
+            self.mark_dirty();
         }
     }
 
@@ -880,7 +880,7 @@ impl BasaltStudioApp {
         );
 
         if changed {
-            self.dirty = true;
+            self.mark_dirty();
         }
     }
 
@@ -1031,7 +1031,7 @@ impl BasaltStudioApp {
         });
 
         if changed {
-            self.dirty = true;
+            self.mark_dirty();
         }
     }
 
@@ -1114,7 +1114,7 @@ impl BasaltStudioApp {
         );
 
         if changed {
-            self.dirty = true;
+            self.mark_dirty();
         }
     }
 }

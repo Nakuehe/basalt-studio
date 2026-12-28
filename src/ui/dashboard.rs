@@ -130,7 +130,7 @@ impl BasaltStudioApp {
                     },
                 );
                 if changed {
-                    self.dirty = true;
+                    self.mark_dirty();
                 }
             },
         );
@@ -146,7 +146,7 @@ impl BasaltStudioApp {
             .unwrap_or("basalt")
             .to_string();
         let issues = ProcessManager::preflight(&cfg);
-        let port_free = ProcessManager::port_available(cfg.port);
+        let port_free = ProcessManager::port_available(&cfg.host, cfg.port);
         let server_down = matches!(self.pm.state, ServerState::Stopped | ServerState::Error(_));
 
         card(ui, "Preflight Check & Endpoint", None, |ui| {

@@ -24,7 +24,7 @@ impl BasaltStudioApp {
                     .changed()
                 {
                     self.store.settings.ui_scale = (scale * 20.0).round() / 20.0;
-                    self.dirty = true;
+                    self.mark_dirty();
                 }
                 if w::icon_button(
                     ui,
@@ -34,7 +34,7 @@ impl BasaltStudioApp {
                 .clicked()
                 {
                     self.store.settings.ui_scale = 1.0;
-                    self.dirty = true;
+                    self.mark_dirty();
                 }
             });
         });
@@ -49,7 +49,7 @@ impl BasaltStudioApp {
                         .checkbox(&mut self.store.settings.auto_save, "Auto-save changes")
                         .changed()
                     {
-                        self.dirty = true;
+                        self.mark_dirty();
                     }
                 },
             );
@@ -65,7 +65,7 @@ impl BasaltStudioApp {
                         )
                         .changed()
                     {
-                        self.dirty = true;
+                        self.mark_dirty();
                     }
                 },
             );
@@ -85,7 +85,7 @@ impl BasaltStudioApp {
                     {
                         self.store.settings.log_limit = limit as usize;
                         self.pm.log_limit = limit.max(500) as usize;
-                        self.dirty = true;
+                        self.mark_dirty();
                     }
                 },
             );

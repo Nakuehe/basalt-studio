@@ -74,7 +74,7 @@ impl BasaltStudioApp {
             topo::topo_image(1600, 1000),
             egui::TextureOptions::LINEAR,
         );
-        let store = AppStore::load();
+        let (store, load_warning) = AppStore::load();
         let scale = store.settings.ui_scale.clamp(0.8, 1.6);
         cc.egui_ctx.set_pixels_per_point(scale);
         let models = scan_models_dir(&store.models_dir);
@@ -87,7 +87,7 @@ impl BasaltStudioApp {
                 "[Basalt Studio] Ready. Select your Basalt folder and .basalt model in Dashboard."
                     .into(),
         }];
-        Self {
+        let mut app = Self {
             store,
             tab: Tab::Dashboard,
             pm,
@@ -110,7 +110,24 @@ impl BasaltStudioApp {
             renaming_profile: None,
             model_filter: String::new(),
             model_sort: "name".to_string(),
+        };
+        if let Some(warning) = load_warning {
+            app.logs.push(LogEntry {
+                time: chrono::Local::now().format("%H:%M:%S").to_string(),
+                level: LogLevel::Warn,
+                text: format!("[Basalt Studio] {warning}"),
+            });
+            app.push_toast(ToastKind::Error, warning);
         }
+        app
+    }
+
+    /// Mark the config as changed and (re)start the auto-save debounce timer.
+    /// Every edit must go through this so the save only fires once the user has
+    /// stopped typing for the debounce interval.
+    pub(crate) fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.dirty_since = Some(Instant::now());
     }
 
     // ---- toasts -------------------------------------------------------------
@@ -179,6 +196,7 @@ impl BasaltStudioApp {
             self.toast_error(format!("Failed to save config: {e}"));
         } else {
             self.dirty = false;
+            self.dirty_since = None;
         }
         let cfg = self.store.active_config.clone();
         self.pm.restart(cfg, &mut self.logs);
@@ -200,20 +218,25 @@ impl BasaltStudioApp {
         match action {
             ConfirmAction::ResetConfig => {
                 self.store.active_config = BasaltConfig::default_generic();
-                self.dirty = true;
+                self.mark_dirty();
                 self.toast("Reset to default configuration.");
             }
-            ConfirmAction::DeleteProfile(idx) => {
-                if *idx < self.store.profiles.len() {
-                    let name = self.store.profiles[*idx].name.clone();
-                    self.store.profiles.remove(*idx);
+            ConfirmAction::DeleteProfile(id) => {
+                // Delete by stable id, never by the index captured when the
+                // dialog opened: the list may have changed in the meantime.
+                if let Some(pos) = self.store.profiles.iter().position(|p| p.id == *id) {
+                    let name = self.store.profiles[pos].name.clone();
+                    self.store.profiles.remove(pos);
+                    self.renaming_profile = None;
                     self.save_store();
                     self.toast(format!("Preset deleted: {name}"));
                 }
             }
             ConfirmAction::ClearChat => {
+                self.chat.stop();
                 self.chat.messages.clear();
                 self.chat.stats = Default::default();
+                self.chat.started = None;
                 self.toast("Conversation cleared.");
             }
             ConfirmAction::StopServer => self.stop_now(),
@@ -234,11 +257,12 @@ impl BasaltStudioApp {
             ConfirmAction::ResetConfig => {
                 "Replace the active configuration with Basalt defaults? Paths, model selection and every engine option will be reset.".into()
             }
-            ConfirmAction::DeleteProfile(idx) => {
+            ConfirmAction::DeleteProfile(id) => {
                 let name = self
                     .store
                     .profiles
-                    .get(*idx)
+                    .iter()
+                    .find(|p| p.id == *id)
                     .map(|p| p.name.as_str())
                     .unwrap_or("?");
                 format!("Delete preset \"{name}\"? This cannot be undone.")
@@ -273,10 +297,12 @@ impl eframe::App for BasaltStudioApp {
         self.pm.log_limit = self.store.settings.log_limit.max(500);
 
         // ---- auto-save (debounced) --------------------------------------------
+        // mark_dirty() restarts dirty_since on every edit, so this only fires
+        // once the user has stopped editing for the debounce interval.
+        if self.dirty && self.dirty_since.is_none() {
+            self.dirty_since = Some(Instant::now());
+        }
         if self.dirty {
-            if self.dirty_since.is_none() {
-                self.dirty_since = Some(Instant::now());
-            }
             if self.store.settings.auto_save
                 && self
                     .dirty_since

@@ -343,7 +343,9 @@ pub(crate) fn render_toasts(ctx: &egui::Context, toasts: &[Toast]) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ConfirmAction {
     ResetConfig,
-    DeleteProfile(usize),
+    /// Stable preset id (not a list index: the list can change while the
+    /// dialog is open, e.g. an auto-save or another edit).
+    DeleteProfile(u64),
     ClearChat,
     StopServer,
     ClearLogs,
@@ -371,15 +373,37 @@ pub(crate) fn render_confirm(
         ConfirmAction::ResetSettings => ("Reset app settings", "Reset", true),
     };
 
-    // Dim the whole app behind the dialog
-    let screen = ctx.screen_rect();
-    ctx.layer_painter(egui::LayerId::new(Order::Middle, Id::new("modal_overlay")))
-        .rect_filled(screen, Rounding::ZERO, Color32::from_black_alpha(150));
+    // The dialog owns keyboard input while open: drop focus from any text
+    // field behind it so typing cannot land in the app underneath.
+    if let Some(focused) = ctx.memory(|m| m.focused()) {
+        ctx.memory_mut(|m| m.surrender_focus(focused));
+    }
 
+    let screen = ctx.screen_rect();
     let mut result = ConfirmResult::Open;
+
+    // Full-screen blocking backdrop in the top layer. Unlike the old paint-only
+    // dim layer, this area *senses clicks*: egui hands the press to the topmost
+    // layer, so widgets in the panels behind never receive it while the dialog
+    // is open. Clicking the backdrop cancels.
+    egui::Area::new(Id::new("modal_backdrop"))
+        .order(Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(rect, Rounding::ZERO, Color32::from_black_alpha(150));
+            if resp.clicked() {
+                result = ConfirmResult::Cancelled;
+            }
+        });
+
+    // Created after the backdrop in the same layer, so the dialog paints on top
+    // of it and receives clicks inside its own rect.
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
+        .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .frame(
             Frame::none()
@@ -493,5 +517,60 @@ mod tests {
             press_reaches(far_widget, &[toast], Pos2::new(400.0, 300.0)),
             "a showing toast blocked a click far from the toast zone"
         );
+    }
+
+    /// While the confirm dialog is open, a press on a widget behind it must
+    /// never reach that widget (the old dim layer was paint-only, so clicks
+    /// landed on whatever was underneath the modal).
+    #[test]
+    fn confirm_modal_blocks_clicks_to_widgets_behind() {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+        // Top-left corner, outside the centered dialog.
+        let widget_rect = Rect::from_min_size(Pos2::new(8.0, 8.0), Vec2::new(180.0, 36.0));
+        let pos = widget_rect.center();
+        let mut clicked = false;
+        let mut last_result = ConfirmResult::Open;
+        // The auto-sized dialog needs a warm-up frame to learn its real size;
+        // press on the pass after that so hit-testing sees the settled layout.
+        for pass in 0..4 {
+            let mut input = RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            if pass == 2 {
+                input.events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                });
+            }
+            if pass == 3 {
+                input.events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                });
+            }
+            ctx.begin_pass(input);
+            let out = egui::CentralPanel::default()
+                .show(&ctx, |ui| ui.allocate_rect(widget_rect, Sense::click()));
+            if out.inner.clicked() {
+                clicked = true;
+            }
+            last_result = render_confirm(&ctx, &ConfirmAction::ClearChat, "Clear everything?");
+            let _ = ctx.end_pass();
+        }
+        assert!(
+            !clicked,
+            "a widget behind the open confirm dialog received a click"
+        );
+        // The press landed on the backdrop, which cancels the dialog.
+        assert_eq!(last_result, ConfirmResult::Cancelled);
+
+        // Sanity check: the same press reaches the widget when no modal is open.
+        assert!(press_reaches(widget_rect, &[], widget_rect.center()));
     }
 }

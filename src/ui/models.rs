@@ -25,7 +25,7 @@ impl BasaltStudioApp {
                     )
                     .changed()
                 {
-                    self.dirty = true;
+                    self.mark_dirty();
                 }
                 if ui
                     .button(format!(
@@ -37,7 +37,7 @@ impl BasaltStudioApp {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                         self.store.models_dir = dir.to_string_lossy().to_string();
                         self.models = scan_models_dir(&self.store.models_dir);
-                        self.dirty = true;
+                        self.mark_dirty();
                     }
                 }
                 if ui
@@ -49,7 +49,7 @@ impl BasaltStudioApp {
                 {
                     self.models = scan_models_dir(&self.store.models_dir);
                     self.toast(format!("Found {} model(s).", self.models.len()));
-                    self.dirty = true;
+                    self.mark_dirty();
                 }
                 if !self.store.models_dir.trim().is_empty()
                     && w::icon_button(ui, egui_phosphor::regular::FOLDER, "Open folder").clicked()
@@ -69,7 +69,7 @@ impl BasaltStudioApp {
                     )
                     .changed()
                 {
-                    self.dirty = true;
+                    self.mark_dirty();
                 }
             });
             kv_row(
@@ -84,7 +84,7 @@ impl BasaltStudioApp {
                         )
                         .changed()
                     {
-                        self.dirty = true;
+                        self.mark_dirty();
                     }
                 },
             );
@@ -255,7 +255,7 @@ impl BasaltStudioApp {
             }
             if let Some(p) = selected_path {
                 self.store.active_config.model_path = p;
-                self.dirty = true;
+                self.mark_dirty();
                 self.toast("Model updated.");
             }
             if let Some(p) = reveal_path {
