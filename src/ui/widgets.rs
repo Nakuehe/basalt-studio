@@ -3,8 +3,8 @@
 
 use crate::{theme, Tab};
 use egui::{
-    Align, Align2, Area, Color32, FontId, Frame, Id, Layout, Margin, Order, Pos2, Rect, Response,
-    RichText, Rounding, Sense, Stroke, Vec2,
+    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Order, Pos2,
+    Rect, Response, RichText, Sense, Stroke, Vec2,
 };
 use std::time::Instant;
 
@@ -14,11 +14,11 @@ pub(crate) fn card<R>(
     subtitle: Option<&str>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let inner = Frame::none()
+    let inner = Frame::NONE
         .fill(theme::BG_CARD)
         .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(Margin::same(14.0))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
@@ -71,21 +71,21 @@ pub(crate) fn page_header(ui: &mut egui::Ui, icon: &str, title: &str, subtitle: 
 }
 
 pub(crate) fn badge(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
-    Frame::none()
+    Frame::NONE
         .fill(bg)
-        .rounding(Rounding::same(99.0))
-        .inner_margin(Margin::symmetric(9.0, 4.0))
+        .corner_radius(CornerRadius::same(99))
+        .inner_margin(Margin::symmetric(9, 4))
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(11.0).strong().color(fg));
         });
 }
 
 pub(crate) fn stat_card(ui: &mut egui::Ui, title: &str, value: &str, sub: &str) {
-    Frame::none()
+    Frame::NONE
         .fill(theme::BG_CARD)
         .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(Margin::same(12.0))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
@@ -120,14 +120,14 @@ pub(crate) fn nav_item(ui: &mut egui::Ui, current: &mut Tab, target: Tab, icon: 
     } else {
         Color32::TRANSPARENT
     };
-    painter.rect_filled(rect, Rounding::same(7.0), bg);
+    painter.rect_filled(rect, CornerRadius::same(7), bg);
     if active {
         painter.rect_filled(
             Rect::from_min_size(
                 rect.left_top() + Vec2::new(0.0, 6.0),
                 Vec2::new(3.0, rect.height() - 12.0),
             ),
-            Rounding::same(2.0),
+            CornerRadius::same(2),
             theme::ACCENT,
         );
     }
@@ -178,12 +178,12 @@ pub(crate) fn meter(ui: &mut egui::Ui, label: &str, right: &str, fraction: f32, 
     });
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, Rounding::same(4.0), theme::BG_INPUT);
+    painter.rect_filled(rect, CornerRadius::same(4), theme::BG_INPUT);
     if frac > 0.002 {
         let fill_w = (rect.width() * frac).max(4.0);
         painter.rect_filled(
             Rect::from_min_size(rect.left_top(), Vec2::new(fill_w, rect.height())),
-            Rounding::same(4.0),
+            CornerRadius::same(4),
             color,
         );
     }
@@ -210,7 +210,7 @@ pub(crate) fn icon_button(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> Respo
     let btn = egui::Button::new(RichText::new(icon).size(15.0))
         .fill(Color32::TRANSPARENT)
         .stroke(Stroke::NONE)
-        .rounding(Rounding::same(6.0))
+        .corner_radius(CornerRadius::same(6))
         .min_size(Vec2::new(28.0, 26.0));
     ui.add(btn).on_hover_text(tooltip)
 }
@@ -292,7 +292,7 @@ pub(crate) fn render_toasts(ctx: &egui::Context, toasts: &[Toast]) {
     if toasts.is_empty() {
         return;
     }
-    Area::new(Id::new("basalt_toasts"))
+    Area::new(Id::unique("basalt_toasts"))
         .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-18.0, -58.0))
         .order(Order::Foreground)
         .interactable(false)
@@ -311,11 +311,11 @@ pub(crate) fn render_toasts(ctx: &egui::Context, toasts: &[Toast]) {
                         ToastKind::Error => (egui_phosphor::regular::X_CIRCLE, theme::RED),
                         ToastKind::Info => (egui_phosphor::regular::INFO, theme::ACCENT),
                     };
-                    Frame::none()
+                    Frame::NONE
                         .fill(theme::BG_CARD_ALT.gamma_multiply(alpha.max(0.02)))
                         .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.55 * alpha)))
-                        .rounding(Rounding::same(9.0))
-                        .inner_margin(Margin::symmetric(12.0, 9.0))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(12, 9))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -379,20 +379,20 @@ pub(crate) fn render_confirm(
         ctx.memory_mut(|m| m.surrender_focus(focused));
     }
 
-    let screen = ctx.screen_rect();
+    let screen = ctx.content_rect();
     let mut result = ConfirmResult::Open;
 
     // Full-screen blocking backdrop in the top layer. Unlike the old paint-only
     // dim layer, this area *senses clicks*: egui hands the press to the topmost
     // layer, so widgets in the panels behind never receive it while the dialog
     // is open. Clicking the backdrop cancels.
-    egui::Area::new(Id::new("modal_backdrop"))
+    egui::Area::new(Id::unique("modal_backdrop"))
         .order(Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter()
-                .rect_filled(rect, Rounding::ZERO, Color32::from_black_alpha(150));
+                .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(150));
             if resp.clicked() {
                 result = ConfirmResult::Cancelled;
             }
@@ -406,12 +406,12 @@ pub(crate) fn render_confirm(
         .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .frame(
-            Frame::none()
+            Frame::NONE
                 .fill(theme::BG_CARD)
                 .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                .rounding(Rounding::same(12.0))
-                .inner_margin(Margin::same(18.0))
-                .shadow(ctx.style().visuals.window_shadow),
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(18))
+                .shadow(ctx.global_style().visuals.window_shadow),
         )
         .show(ctx, |ui| {
             ui.set_width(340.0);
@@ -427,7 +427,7 @@ pub(crate) fn render_confirm(
                             .color(Color32::WHITE),
                     )
                     .fill(confirm_color)
-                    .rounding(Rounding::same(7.0))
+                    .corner_radius(CornerRadius::same(7))
                     .min_size(Vec2::new(84.0, 28.0));
                     if ui.add(btn).clicked() {
                         result = ConfirmResult::Confirmed;
@@ -435,7 +435,7 @@ pub(crate) fn render_confirm(
                     let cancel = egui::Button::new(RichText::new("Cancel").size(12.5))
                         .fill(theme::BG_CARD_ALT)
                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .rounding(Rounding::same(7.0))
+                        .corner_radius(CornerRadius::same(7))
                         .min_size(Vec2::new(84.0, 28.0));
                     if ui.add(cancel).clicked() {
                         result = ConfirmResult::Cancelled;
@@ -478,13 +478,16 @@ mod tests {
                     modifiers: Default::default(),
                 });
             }
-            ctx.begin_pass(input);
-            let out = egui::CentralPanel::default()
-                .show(&ctx, |ui| ui.allocate_rect(widget_rect, Sense::click()));
-            render_toasts(&ctx, toasts);
-            let _ = ctx.end_pass();
-            if pass == 1 && !out.inner.is_pointer_button_down_on {
-                return false;
+            let mut down = false;
+            let output = ctx.run_ui(input, |ui| {
+                let out = egui::CentralPanel::default()
+                    .show(ui, |ui| ui.allocate_rect(widget_rect, Sense::click()));
+                render_toasts(&ctx, toasts);
+                down = out.inner.is_pointer_button_down_on();
+            });
+            output.drop_without_applying_deltas();
+            if pass == 1 {
+                return down;
             }
         }
         true
@@ -554,14 +557,15 @@ mod tests {
                     modifiers: Default::default(),
                 });
             }
-            ctx.begin_pass(input);
-            let out = egui::CentralPanel::default()
-                .show(&ctx, |ui| ui.allocate_rect(widget_rect, Sense::click()));
-            if out.inner.clicked() {
-                clicked = true;
-            }
-            last_result = render_confirm(&ctx, &ConfirmAction::ClearChat, "Clear everything?");
-            let _ = ctx.end_pass();
+            let output = ctx.run_ui(input, |ui| {
+                let out = egui::CentralPanel::default()
+                    .show(ui, |ui| ui.allocate_rect(widget_rect, Sense::click()));
+                if out.inner.clicked() {
+                    clicked = true;
+                }
+                last_result = render_confirm(&ctx, &ConfirmAction::ClearChat, "Clear everything?");
+            });
+            output.drop_without_applying_deltas();
         }
         assert!(
             !clicked,

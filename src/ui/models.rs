@@ -4,7 +4,7 @@ use crate::config::{format_bytes, scan_models_dir};
 use crate::runner::reveal_file;
 use crate::ui::widgets::{self as w, badge, card, kv_row, page_header};
 use crate::{theme, BasaltStudioApp};
-use egui::{Align, Frame, Layout, Margin, RichText, Rounding, Stroke};
+use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
 
 impl BasaltStudioApp {
     pub(crate) fn ui_models(&mut self, ui: &mut egui::Ui) {
@@ -180,7 +180,7 @@ impl BasaltStudioApp {
             for i in shown {
                 let m = &self.models[i];
                 let is_active = active.eq_ignore_ascii_case(&m.path);
-                Frame::none()
+                Frame::NONE
                     .fill(if is_active {
                         theme::ACCENT.gamma_multiply(0.14)
                     } else {
@@ -194,8 +194,8 @@ impl BasaltStudioApp {
                             theme::BORDER
                         },
                     ))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(Margin::symmetric(12.0, 10.0))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {

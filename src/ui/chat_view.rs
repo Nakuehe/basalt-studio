@@ -8,7 +8,7 @@ use crate::runner::ServerState;
 use crate::ui::widgets::{self as w, card};
 use crate::{theme, BasaltStudioApp};
 use egui::{
-    Align, Color32, FontId, Frame, Layout, Margin, RichText, Rounding, ScrollArea, Stroke, Vec2,
+    Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Vec2,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -653,7 +653,7 @@ impl BasaltStudioApp {
                             .color(Color32::WHITE),
                     )
                     .fill(theme::ACCENT)
-                    .rounding(Rounding::same(7.0))
+                    .corner_radius(CornerRadius::same(7))
                     .min_size(Vec2::new(160.0, 30.0));
                     if ui.add(start).clicked() {
                         self.start_server();
@@ -702,7 +702,7 @@ impl BasaltStudioApp {
                 }
             });
         // keep following the tail while the view is scrolled to the bottom
-        let at_bottom = scroll_out.state.offset.y + scroll_out.inner_rect.height()
+        let at_bottom = scroll_out.state.clamped_offset().y + scroll_out.inner_rect.height()
             >= scroll_out.content_size.y - 40.0;
         if at_bottom {
             self.chat.follow = true;
@@ -716,11 +716,11 @@ impl BasaltStudioApp {
             ui.horizontal_wrapped(|ui| {
                 let mut remove: Option<usize> = None;
                 for (i, (name, _)) in self.chat.pending_images.iter().enumerate() {
-                    Frame::none()
+                    Frame::NONE
                         .fill(theme::BG_CARD_ALT)
                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .rounding(Rounding::same(7.0))
-                        .inner_margin(Margin::symmetric(9.0, 5.0))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(9, 5))
                         .show(ui, |ui| {
                             ui.label(
                                 RichText::new(egui_phosphor::regular::IMAGE)
@@ -739,16 +739,16 @@ impl BasaltStudioApp {
             });
         }
 
-        Frame::none()
+        Frame::NONE
             .fill(theme::BG_CARD)
             .stroke(Stroke::new(1.0_f32, theme::BORDER))
-            .rounding(Rounding::same(10.0))
-            .inner_margin(Margin::same(10.0))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::same(10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
 
                 // Enter-to-send: consume the key event before the TextEdit sees it
-                let composer_id = egui::Id::new("chat_composer");
+                let composer_id = egui::Id::unique("chat_composer");
                 let focused = ui.memory(|m| m.focused()) == Some(composer_id);
                 let mut send_now = false;
                 if focused {
@@ -791,7 +791,7 @@ impl BasaltStudioApp {
                         .hint_text(
                             "Message your model…   (Enter sends • Shift+Enter newline • Esc stops)",
                         )
-                        .frame(false);
+                        .frame(Frame::NONE);
                     ui.add(edit);
 
                     ui.vertical(|ui| {
@@ -821,7 +821,7 @@ impl BasaltStudioApp {
                                 theme::RAISED
                             })
                             .stroke(Stroke::NONE)
-                            .rounding(Rounding::same(8.0))
+                            .corner_radius(CornerRadius::same(8))
                             .min_size(Vec2::new(40.0, 36.0));
                             let resp = ui.add_enabled(can_send, send_btn);
                             if resp.on_hover_text("Send").clicked() {
@@ -866,11 +866,11 @@ impl BasaltStudioApp {
                                 if edit_resp.clicked() {
                                     self.chat.edit_and_resend(idx);
                                 }
-                                Frame::none()
+                                Frame::NONE
                                     .fill(theme::ACCENT.gamma_multiply(0.13))
                                     .stroke(Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.4)))
-                                    .rounding(Rounding::same(10.0))
-                                    .inner_margin(Margin::symmetric(12.0, 8.0))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(12, 8))
                                     .show(ui, |ui| {
                                         ui.set_max_width(max_w - 46.0);
                                         for name in &msg.image_names {
@@ -895,7 +895,7 @@ impl BasaltStudioApp {
             }
             Role::Assistant => {
                 let failed = msg.failed;
-                Frame::none()
+                Frame::NONE
                     .fill(if failed {
                         theme::RED.gamma_multiply(0.07)
                     } else {
@@ -909,8 +909,8 @@ impl BasaltStudioApp {
                             theme::BORDER_SOFT
                         },
                     ))
-                    .rounding(Rounding::same(10.0))
-                    .inner_margin(Margin::symmetric(13.0, 10.0))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(13, 10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
 
@@ -922,9 +922,9 @@ impl BasaltStudioApp {
                             } else {
                                 "Thought process"
                             };
-                            let header_resp = Frame::none()
-                                .rounding(Rounding::same(6.0))
-                                .inner_margin(Margin::symmetric(4.0, 2.0))
+                            let header_resp = Frame::NONE
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::symmetric(4, 2))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -954,10 +954,10 @@ impl BasaltStudioApp {
                                 mem.thinking_open = open;
                             }
                             if open {
-                                Frame::none()
+                                Frame::NONE
                                     .fill(theme::BG_INPUT)
-                                    .rounding(Rounding::same(7.0))
-                                    .inner_margin(Margin::symmetric(10.0, 7.0))
+                                    .corner_radius(CornerRadius::same(7))
+                                    .inner_margin(Margin::symmetric(10, 7))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.label(
@@ -992,7 +992,7 @@ impl BasaltStudioApp {
                                 if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy reply")
                                     .clicked()
                                 {
-                                    ui.output_mut(|o| o.copied_text = msg.content.clone());
+                                    ui.ctx().copy_text(msg.content.clone());
                                     self.toast("Reply copied.");
                                 }
                                 if w::icon_button(
@@ -1111,7 +1111,7 @@ fn render_text_block(ui: &mut egui::Ui, text: &str) {
                 ui.add_space(6.0);
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(3.0, 16.0), egui::Sense::hover());
                 ui.painter()
-                    .rect_filled(rect, Rounding::same(1.5), theme::ACCENT);
+                    .rect_filled(rect, CornerRadius::same(2), theme::ACCENT);
                 ui.add(
                     egui::Label::new(inline_job(
                         &trimmed[2..],
@@ -1209,17 +1209,17 @@ fn inline_job(text: &str, color: Color32, size: f32, strong: bool) -> egui::text
 }
 
 fn code_block(ui: &mut egui::Ui, code: &str, _lang: &str) {
-    Frame::none()
+    Frame::NONE
         .fill(theme::BG_INPUT)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .rounding(Rounding::same(8.0))
-        .inner_margin(Margin::symmetric(11.0, 8.0))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(11, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy code").clicked() {
-                        ui.output_mut(|o| o.copied_text = code.to_string());
+                        ui.ctx().copy_text(code.to_string());
                     }
                 });
             });

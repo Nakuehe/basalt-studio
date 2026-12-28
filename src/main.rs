@@ -13,7 +13,7 @@ use config::{
 };
 use eframe::egui;
 use egui::{
-    Align, Color32, Frame, Layout, Margin, RichText, Rounding, ScrollArea, Sense, Stroke, Vec2,
+    Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Vec2,
 };
 use hardware::HardwareMonitor;
 use runner::{LogEntry, LogLevel, ProcessManager, ServerState};
@@ -282,7 +282,8 @@ impl BasaltStudioApp {
 }
 
 impl eframe::App for BasaltStudioApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         // ---- background pumps -------------------------------------------------
         self.pm.poll_events(&mut self.logs);
         self.chat.poll();
@@ -345,14 +346,14 @@ impl eframe::App for BasaltStudioApp {
         }
 
         // ---- header -------------------------------------------------------------
-        egui::TopBottomPanel::top("header")
+        egui::Panel::top("header")
             .frame(
-                Frame::none()
+                Frame::NONE
                     .fill(theme::BG_SIDEBAR)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
-                    .inner_margin(Margin::symmetric(16.0, 10.0)),
+                    .inner_margin(Margin::symmetric(16, 10)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
                     w::hex_flower(ui.painter(), logo_rect);
@@ -411,7 +412,7 @@ impl eframe::App for BasaltStudioApp {
                                 .color(Color32::WHITE),
                         )
                         .fill(btn_color)
-                        .rounding(Rounding::same(7.0))
+                        .corner_radius(CornerRadius::same(7))
                         .min_size(Vec2::new(150.0, 30.0));
                         if ui.add_enabled(!stopping, btn).clicked() {
                             if running {
@@ -453,7 +454,7 @@ impl eframe::App for BasaltStudioApp {
                         if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy API URL")
                             .clicked()
                         {
-                            ui.output_mut(|o| o.copied_text = cfg.local_url());
+                            ui.ctx().copy_text(cfg.local_url());
                             self.toast("API URL copied.");
                         }
 
@@ -463,14 +464,14 @@ impl eframe::App for BasaltStudioApp {
             });
 
         // ---- bottom command bar ---------------------------------------------------
-        egui::TopBottomPanel::bottom("cmd_bar")
+        egui::Panel::bottom("cmd_bar")
             .frame(
-                Frame::none()
+                Frame::NONE
                     .fill(theme::BG_SIDEBAR)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
-                    .inner_margin(Margin::symmetric(14.0, 8.0)),
+                    .inner_margin(Margin::symmetric(14, 8)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("CMD:")
@@ -513,14 +514,14 @@ impl eframe::App for BasaltStudioApp {
                         } else {
                             theme::BG_CARD_ALT
                         })
-                        .rounding(Rounding::same(7.0));
+                        .corner_radius(CornerRadius::same(7));
                         if ui.add(save_btn).clicked() {
                             self.save_store();
                         }
                         if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy full command")
                             .clicked()
                         {
-                            ui.output_mut(|o| o.copied_text = preview.clone());
+                            ui.ctx().copy_text(preview.clone());
                             self.toast("Command copied to clipboard.");
                         }
                     });
@@ -528,16 +529,16 @@ impl eframe::App for BasaltStudioApp {
             });
 
         // ---- sidebar ----------------------------------------------------------------
-        egui::SidePanel::left("sidebar")
+        egui::Panel::left("sidebar")
             .resizable(false)
-            .exact_width(208.0)
+            .exact_size(208.0)
             .frame(
-                Frame::none()
+                Frame::NONE
                     .fill(theme::BG_SIDEBAR)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
-                    .inner_margin(Margin::symmetric(10.0, 12.0)),
+                    .inner_margin(Margin::symmetric(10, 12)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 // Number-tab shortcuts fire only when no widget holds focus, so
                 // typing in a text field never jumps tabs.
                 if self.modal.is_none() && ui.memory(|m| m.focused()).is_none() {
@@ -724,8 +725,8 @@ impl eframe::App for BasaltStudioApp {
 
         // ---- central content ----------------------------------------------------------
         egui::CentralPanel::default()
-            .frame(Frame::none().inner_margin(Margin::same(18.0)))
-            .show(ctx, |ui| {
+            .frame(Frame::NONE.inner_margin(Margin::same(18)))
+            .show(ui, |ui| {
                 w::topo_backdrop(ui, &self.topo_tex);
                 match self.tab {
                     Tab::Chat => self.ui_chat(ui),
@@ -757,7 +758,7 @@ impl eframe::App for BasaltStudioApp {
         // ---- modal --------------------------------------------------------------------
         if let Some(action) = self.modal.clone() {
             let body = self.modal_body(&action);
-            match w::render_confirm(ctx, &action, &body) {
+            match w::render_confirm(&ctx, &action, &body) {
                 ConfirmResult::Confirmed => {
                     self.modal = None;
                     self.run_confirm(&action);
@@ -768,7 +769,7 @@ impl eframe::App for BasaltStudioApp {
         }
 
         // ---- toasts ----------------------------------------------------------------------
-        w::render_toasts(ctx, &self.toasts);
+        w::render_toasts(&ctx, &self.toasts);
 
         // ---- repaint policy ----------------------------------------------------------------
         let animating = self.chat.streaming
@@ -796,11 +797,11 @@ fn status_pill(ui: &mut egui::Ui, pm: &ProcessManager) {
         ServerState::Stopping => ("Stopping…", theme::TEXT_MUTED, true),
         ServerState::Error(_) => ("Error", theme::RED, false),
     };
-    let resp = Frame::none()
+    let resp = Frame::NONE
         .fill(color.gamma_multiply(0.12))
         .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.45)))
-        .rounding(Rounding::same(99.0))
-        .inner_margin(Margin::symmetric(10.0, 5.0))
+        .corner_radius(CornerRadius::same(99))
+        .inner_margin(Margin::symmetric(10, 5))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;

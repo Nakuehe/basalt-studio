@@ -4,7 +4,7 @@
 use crate::config::{format_context_short, SavedProfile};
 use crate::ui::widgets::{self as w, card, page_header};
 use crate::{theme, BasaltStudioApp};
-use egui::{Align, Frame, Layout, Margin, RichText, Rounding, Stroke};
+use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
 use std::fs;
 
 impl BasaltStudioApp {
@@ -76,11 +76,11 @@ impl BasaltStudioApp {
                         )
                     };
                     let editing = matches!(self.renaming_profile, Some((idx, _)) if idx == i);
-                    Frame::none()
+                    Frame::NONE
                         .fill(theme::BG_CARD_ALT)
                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .rounding(Rounding::same(8.0))
-                        .inner_margin(Margin::symmetric(12.0, 8.0))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
@@ -160,7 +160,7 @@ impl BasaltStudioApp {
                                             .color(egui::Color32::WHITE),
                                     )
                                     .fill(theme::ACCENT.gamma_multiply(0.85))
-                                    .rounding(Rounding::same(6.0));
+                                    .corner_radius(CornerRadius::same(6));
                                     if ui.add(apply).clicked() {
                                         apply_idx = Some(i);
                                     }

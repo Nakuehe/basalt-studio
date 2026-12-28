@@ -46,63 +46,80 @@ pub struct ChatRequest {
 }
 
 fn agent(read_timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(6))
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(6)))
         // Backstop for a half-open connection: without a read timeout a stalled
         // server wedges the request (and its loading/streaming flag) forever.
-        .timeout_read(read_timeout)
-        .build()
+        .timeout_per_read(Some(read_timeout))
+        // Non-2xx responses are returned as normal responses so the caller can
+        // read the server's error body instead of getting a bare status code.
+        .http_status_as_error(false)
+        .build();
+    ureq::Agent::new_with_config(config)
 }
 
-fn auth(req: ureq::Request, api_key: &str) -> ureq::Request {
-    if api_key.trim().is_empty() {
-        req
+fn auth_value(api_key: &str) -> Option<String> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        None
     } else {
-        req.set("Authorization", &format!("Bearer {}", api_key.trim()))
+        Some(format!("Bearer {key}"))
     }
+}
+
+fn error_excerpt(body: &str, max_chars: usize) -> String {
+    body.trim().chars().take(max_chars).collect::<String>()
 }
 
 /// Fetch the model list from /v1/models (blocking; call from a worker thread).
 pub fn fetch_models(base_url: &str, api_key: &str, tx: Sender<ChatEvent>) {
     let url = format!("{}/v1/models", base_url.trim_end_matches('/'));
     // The model list is instant; fail fast instead of wedging the refresh button.
-    let resp = auth(agent(Duration::from_secs(10)).get(&url), api_key).call();
-    match resp {
-        Ok(r) => match r.into_string() {
-            Ok(text) => match serde_json::from_str::<Value>(&text) {
-                Ok(v) => {
-                    let mut names: Vec<String> = v
-                        .get("data")
-                        .and_then(|d| d.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|m| {
-                                    m.get("id").and_then(|i| i.as_str()).map(String::from)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    names.sort();
-                    let _ = tx.send(ChatEvent::Models(names));
-                }
+    let mut req = agent(Duration::from_secs(10)).get(&url);
+    if let Some(auth) = auth_value(api_key) {
+        req = req.header("Authorization", auth);
+    }
+    match req.call() {
+        Ok(mut r) => {
+            let status = r.status().as_u16();
+            let text = r.body_mut().read_to_string();
+            if !(200..300).contains(&status) {
+                let body = text.unwrap_or_default();
+                let _ = tx.send(ChatEvent::ModelsError(format!(
+                    "HTTP {status}: {}",
+                    error_excerpt(&body, 200)
+                )));
+                return;
+            }
+            match text {
+                Ok(text) => match serde_json::from_str::<Value>(&text) {
+                    Ok(v) => {
+                        let mut names: Vec<String> = v
+                            .get("data")
+                            .and_then(|d| d.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|m| {
+                                        m.get("id").and_then(|i| i.as_str()).map(String::from)
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        names.sort();
+                        let _ = tx.send(ChatEvent::Models(names));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(ChatEvent::ModelsError(format!(
+                            "Bad /v1/models response: {e}"
+                        )));
+                    }
+                },
                 Err(e) => {
                     let _ = tx.send(ChatEvent::ModelsError(format!(
-                        "Bad /v1/models response: {e}"
+                        "Cannot read /v1/models: {e}"
                     )));
                 }
-            },
-            Err(e) => {
-                let _ = tx.send(ChatEvent::ModelsError(format!(
-                    "Cannot read /v1/models: {e}"
-                )));
             }
-        },
-        Err(ureq::Error::Status(code, r)) => {
-            let body = r.into_string().unwrap_or_default();
-            let _ = tx.send(ChatEvent::ModelsError(format!(
-                "HTTP {code}: {}",
-                body.chars().take(200).collect::<String>()
-            )));
         }
         Err(e) => {
             let _ = tx.send(ChatEvent::ModelsError(format!("Cannot reach server: {e}")));
@@ -155,29 +172,26 @@ fn stream_chat(
 
     let url = format!("{}/v1/chat/completions", req.base_url.trim_end_matches('/'));
     let body_str = body.to_string();
-    let resp = auth(
-        // Generous: a slow prefill must not be mistaken for a stalled stream.
-        agent(Duration::from_secs(60))
-            .post(&url)
-            .set("Content-Type", "application/json")
-            .set("Accept", "text/event-stream"),
-        &req.api_key,
-    )
-    .send_string(&body_str);
+    // Generous: a slow prefill must not be mistaken for a stalled stream.
+    let mut request = agent(Duration::from_secs(60))
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "text/event-stream");
+    if let Some(auth) = auth_value(&req.api_key) {
+        request = request.header("Authorization", auth);
+    }
 
-    let resp = match resp {
+    let mut resp = match request.send(body_str) {
         Ok(r) => r,
-        Err(ureq::Error::Status(code, r)) => {
-            let body = r.into_string().unwrap_or_default();
-            return Err(format!(
-                "HTTP {code}: {}",
-                body.chars().take(300).collect::<String>()
-            ));
-        }
         Err(e) => return Err(format!("Cannot reach server: {e}")),
     };
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        return Err(format!("HTTP {status}: {}", error_excerpt(&body, 300)));
+    }
 
-    let reader = BufReader::new(resp.into_reader());
+    let reader = BufReader::new(resp.into_body().into_reader());
     let mut usage: Option<Usage> = None;
     for line in reader.lines() {
         if cancel.load(Ordering::SeqCst) {

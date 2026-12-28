@@ -100,8 +100,5 @@ pub fn topo_image(w: usize, h: usize) -> ColorImage {
             pixels.push(mix(bg, col, (line * alpha).min(1.0)));
         }
     }
-    ColorImage {
-        size: [w, h],
-        pixels,
-    }
+    ColorImage::new([w, h], pixels)
 }

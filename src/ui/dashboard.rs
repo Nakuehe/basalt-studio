@@ -4,7 +4,7 @@ use crate::config::format_context_short;
 use crate::runner::{open_url, ProcessManager, ServerState};
 use crate::ui::widgets::{self as w, badge, card, kv_row, page_header, stat_card};
 use crate::{theme, BasaltStudioApp};
-use egui::{Color32, Frame, Margin, RichText, Rounding, Stroke, Vec2};
+use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
 use std::path::Path;
 
 impl BasaltStudioApp {
@@ -222,7 +222,7 @@ impl BasaltStudioApp {
                         .color(theme::TEXT_PRIMARY),
                 );
                 if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy base URL").clicked() {
-                    ui.output_mut(|o| o.copied_text = format!("{}/v1", cfg.local_url()));
+                    ui.ctx().copy_text(format!("{}/v1", cfg.local_url()));
                     self.toast("Base URL /v1 copied.");
                 }
                 let web_url = if !cfg.web_port.trim().is_empty() {
@@ -278,10 +278,10 @@ impl BasaltStudioApp {
                 )
                 .default_open(false)
                 .show(ui, |ui| {
-                    Frame::none()
+                    Frame::NONE
                         .fill(theme::BG_INPUT)
-                        .rounding(Rounding::same(6.0))
-                        .inner_margin(Margin::same(8.0))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
                             ui.label(
                                 RichText::new(self.pm.health_raw.clone())
@@ -317,7 +317,7 @@ impl BasaltStudioApp {
                             .color(Color32::WHITE),
                     )
                     .fill(theme::ACCENT)
-                    .rounding(Rounding::same(7.0))
+                    .corner_radius(CornerRadius::same(7))
                     .min_size(Vec2::new(150.0, 30.0));
                     if ui.add(start).clicked() {
                         self.start_server();
@@ -331,7 +331,7 @@ impl BasaltStudioApp {
                             .color(Color32::WHITE),
                     )
                     .fill(theme::RED)
-                    .rounding(Rounding::same(7.0))
+                    .corner_radius(CornerRadius::same(7))
                     .min_size(Vec2::new(150.0, 30.0));
                     if ui.add(stop).clicked() {
                         self.request_stop();
@@ -379,11 +379,11 @@ impl BasaltStudioApp {
             Some("Updates live as you change any option"),
             |ui| {
                 let cmd = self.store.active_config.build_command_preview();
-                Frame::none()
+                Frame::NONE
                     .fill(theme::BG_INPUT)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .rounding(Rounding::same(6.0))
-                    .inner_margin(Margin::same(10.0))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
@@ -400,7 +400,7 @@ impl BasaltStudioApp {
                         .button(format!("{}  Copy Command", egui_phosphor::regular::COPY))
                         .clicked()
                     {
-                        ui.output_mut(|o| o.copied_text = cmd.clone());
+                        ui.ctx().copy_text(cmd.clone());
                         self.toast("Command copied.");
                     }
                     if ui

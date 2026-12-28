@@ -3,7 +3,7 @@
 use crate::runner::LogLevel;
 use crate::ui::widgets::{self as w};
 use crate::{theme, BasaltStudioApp};
-use egui::{Align, Frame, Layout, Margin, RichText, Rounding, ScrollArea, Stroke};
+use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke};
 
 impl BasaltStudioApp {
     pub(crate) fn ui_logs(&mut self, ui: &mut egui::Ui) {
@@ -51,7 +51,7 @@ impl BasaltStudioApp {
                         .map(|l| format!("[{}] {:?} {}", l.time, l.level, l.text))
                         .collect::<Vec<_>>()
                         .join("\n");
-                    ui.output_mut(|o| o.copied_text = all);
+                    ui.ctx().copy_text(all);
                     self.toast("All logs copied.");
                 }
                 ui.checkbox(&mut self.log_auto_scroll, "Auto-scroll");
@@ -87,11 +87,11 @@ impl BasaltStudioApp {
             _ => true,
         };
 
-        Frame::none()
+        Frame::NONE
             .fill(theme::BG_INPUT)
             .stroke(Stroke::new(1.0_f32, theme::BORDER))
-            .rounding(Rounding::same(8.0))
-            .inner_margin(Margin::same(10.0))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(10))
             .show(ui, |ui| {
                 let height = (ui.available_height() - 10.0).max(320.0);
                 ScrollArea::vertical()
