@@ -61,70 +61,75 @@ impl BasaltStudioApp {
             ui.columns(snap.gpus.len().clamp(1, 2), |cols| {
                 for (i, gpu) in snap.gpus.iter().enumerate() {
                     let col = &mut cols[i % cols.len()];
-                    card(col, &format!("GPU {} — {}", gpu.index, gpu.name), None, |ui| {
-                        let vram_frac = if gpu.mem_total_mib > 0.0 {
-                            gpu.mem_used_mib / gpu.mem_total_mib
-                        } else {
-                            0.0
-                        };
-                        let vram_color = if vram_frac > 0.92 {
-                            theme::RED
-                        } else if vram_frac > 0.75 {
-                            theme::AMBER
-                        } else {
-                            theme::ACCENT
-                        };
-                        meter(
-                            ui,
-                            "VRAM",
-                            &format!(
-                                "{:.1} / {:.1} GiB",
-                                gpu.mem_used_mib / 1024.0,
-                                gpu.mem_total_mib / 1024.0
-                            ),
-                            vram_frac as f32,
-                            vram_color,
-                        );
-                        meter(
-                            ui,
-                            "Utilization",
-                            &format!("{:.0} %", gpu.util_pct),
-                            gpu.util_pct as f32 / 100.0,
-                            theme::BLUE,
-                        );
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(egui_phosphor::regular::THERMOMETER)
-                                    .size(13.0)
-                                    .color(theme::TEXT_MUTED),
+                    card(
+                        col,
+                        &format!("GPU {} — {}", gpu.index, gpu.name),
+                        None,
+                        |ui| {
+                            let vram_frac = if gpu.mem_total_mib > 0.0 {
+                                gpu.mem_used_mib / gpu.mem_total_mib
+                            } else {
+                                0.0
+                            };
+                            let vram_color = if vram_frac > 0.92 {
+                                theme::RED
+                            } else if vram_frac > 0.75 {
+                                theme::AMBER
+                            } else {
+                                theme::ACCENT
+                            };
+                            meter(
+                                ui,
+                                "VRAM",
+                                &format!(
+                                    "{:.1} / {:.1} GiB",
+                                    gpu.mem_used_mib / 1024.0,
+                                    gpu.mem_total_mib / 1024.0
+                                ),
+                                vram_frac as f32,
+                                vram_color,
                             );
-                            ui.label(
-                                RichText::new(format!("{:.0} °C", gpu.temp_c))
-                                    .size(12.0)
-                                    .monospace()
-                                    .color(if gpu.temp_c > 85.0 {
-                                        theme::RED
-                                    } else if gpu.temp_c > 75.0 {
-                                        theme::AMBER
-                                    } else {
-                                        theme::TEXT_PRIMARY
-                                    }),
+                            meter(
+                                ui,
+                                "Utilization",
+                                &format!("{:.0} %", gpu.util_pct),
+                                gpu.util_pct as f32 / 100.0,
+                                theme::BLUE,
                             );
-                            ui.add_space(14.0);
-                            ui.label(
-                                RichText::new(egui_phosphor::regular::LIGHTNING)
-                                    .size(13.0)
-                                    .color(theme::TEXT_MUTED),
-                            );
-                            ui.label(
-                                RichText::new(format!("{:.0} W", gpu.power_w))
-                                    .size(12.0)
-                                    .monospace()
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                        });
-                    });
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(egui_phosphor::regular::THERMOMETER)
+                                        .size(13.0)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{:.0} °C", gpu.temp_c))
+                                        .size(12.0)
+                                        .monospace()
+                                        .color(if gpu.temp_c > 85.0 {
+                                            theme::RED
+                                        } else if gpu.temp_c > 75.0 {
+                                            theme::AMBER
+                                        } else {
+                                            theme::TEXT_PRIMARY
+                                        }),
+                                );
+                                ui.add_space(14.0);
+                                ui.label(
+                                    RichText::new(egui_phosphor::regular::LIGHTNING)
+                                        .size(13.0)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{:.0} W", gpu.power_w))
+                                        .size(12.0)
+                                        .monospace()
+                                        .color(theme::TEXT_PRIMARY),
+                                );
+                            });
+                        },
+                    );
                 }
             });
         }
@@ -245,13 +250,23 @@ impl BasaltStudioApp {
                             .monospace()
                             .color(theme::TEXT_PRIMARY),
                     );
-                    if w::icon_button(ui, egui_phosphor::regular::FOLDER_OPEN, "Reveal config file")
-                        .clicked()
+                    if w::icon_button(
+                        ui,
+                        egui_phosphor::regular::FOLDER_OPEN,
+                        "Reveal config file",
+                    )
+                    .clicked()
                     {
                         crate::runner::reveal_file(&cfg_path.to_string_lossy());
                     }
                 });
-                if !self.store.active_config.conversation_cache_dir.trim().is_empty() {
+                if !self
+                    .store
+                    .active_config
+                    .conversation_cache_dir
+                    .trim()
+                    .is_empty()
+                {
                     info_row(
                         ui,
                         "Conversation cache dir",

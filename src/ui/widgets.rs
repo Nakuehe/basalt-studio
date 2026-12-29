@@ -3,8 +3,8 @@
 
 use crate::{theme, Tab};
 use egui::{
-    Align, Align2, Area, Color32, FontId, Frame, Id, Layout, Margin, Order, Pos2, Rect,
-    Response, RichText, Rounding, Sense, Stroke, Vec2,
+    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Order, Pos2,
+    Rect, Response, RichText, Sense, Stroke, Vec2,
 };
 use std::time::Instant;
 
@@ -14,14 +14,19 @@ pub(crate) fn card<R>(
     subtitle: Option<&str>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let inner = Frame::none()
+    let inner = Frame::NONE
         .fill(theme::BG_CARD)
         .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(Margin::same(14.0))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(14.5).strong().color(theme::TEXT_PRIMARY));
+            ui.label(
+                RichText::new(title)
+                    .size(14.5)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            );
             if let Some(sub) = subtitle {
                 ui.label(RichText::new(sub).size(11.5).color(theme::TEXT_MUTED));
             }
@@ -33,18 +38,19 @@ pub(crate) fn card<R>(
     inner
 }
 
-pub(crate) fn kv_row(ui: &mut egui::Ui, label: &str, hint: &str, widget: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn kv_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    hint: &str,
+    widget: impl FnOnce(&mut egui::Ui),
+) {
     ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            Vec2::new(220.0, 26.0),
-            Layout::top_down(Align::Min),
-            |ui| {
-                ui.label(RichText::new(label).size(12.5).color(theme::TEXT_PRIMARY));
-                if !hint.is_empty() {
-                    ui.label(RichText::new(hint).size(10.5).color(theme::TEXT_MUTED));
-                }
-            },
-        );
+        ui.allocate_ui_with_layout(Vec2::new(220.0, 26.0), Layout::top_down(Align::Min), |ui| {
+            ui.label(RichText::new(label).size(12.5).color(theme::TEXT_PRIMARY));
+            if !hint.is_empty() {
+                ui.label(RichText::new(hint).size(10.5).color(theme::TEXT_MUTED));
+            }
+        });
         ui.with_layout(Layout::left_to_right(Align::Center), widget);
     });
     ui.add_space(4.0);
@@ -53,31 +59,41 @@ pub(crate) fn kv_row(ui: &mut egui::Ui, label: &str, hint: &str, widget: impl Fn
 pub(crate) fn page_header(ui: &mut egui::Ui, icon: &str, title: &str, subtitle: &str) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(icon).size(20.0).color(theme::ACCENT));
-        ui.label(RichText::new(title).size(20.0).strong().color(theme::TEXT_PRIMARY));
+        ui.label(
+            RichText::new(title)
+                .size(20.0)
+                .strong()
+                .color(theme::TEXT_PRIMARY),
+        );
     });
     ui.label(RichText::new(subtitle).size(12.5).color(theme::TEXT_MUTED));
     ui.add_space(12.0);
 }
 
 pub(crate) fn badge(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
-    Frame::none()
+    Frame::NONE
         .fill(bg)
-        .rounding(Rounding::same(99.0))
-        .inner_margin(Margin::symmetric(9.0, 4.0))
+        .corner_radius(CornerRadius::same(99))
+        .inner_margin(Margin::symmetric(9, 4))
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(11.0).strong().color(fg));
         });
 }
 
 pub(crate) fn stat_card(ui: &mut egui::Ui, title: &str, value: &str, sub: &str) {
-    Frame::none()
+    Frame::NONE
         .fill(theme::BG_CARD)
         .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(Margin::same(12.0))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(10.0).strong().color(theme::TEXT_MUTED));
+            ui.label(
+                RichText::new(title)
+                    .size(10.0)
+                    .strong()
+                    .color(theme::TEXT_MUTED),
+            );
             ui.add_space(2.0);
             ui.label(
                 RichText::new(value)
@@ -104,15 +120,22 @@ pub(crate) fn nav_item(ui: &mut egui::Ui, current: &mut Tab, target: Tab, icon: 
     } else {
         Color32::TRANSPARENT
     };
-    painter.rect_filled(rect, Rounding::same(7.0), bg);
+    painter.rect_filled(rect, CornerRadius::same(7), bg);
     if active {
         painter.rect_filled(
-            Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 6.0), Vec2::new(3.0, rect.height() - 12.0)),
-            Rounding::same(2.0),
+            Rect::from_min_size(
+                rect.left_top() + Vec2::new(0.0, 6.0),
+                Vec2::new(3.0, rect.height() - 12.0),
+            ),
+            CornerRadius::same(2),
             theme::ACCENT,
         );
     }
-    let icon_color = if active { theme::ACCENT } else { theme::TEXT_MUTED };
+    let icon_color = if active {
+        theme::ACCENT
+    } else {
+        theme::TEXT_MUTED
+    };
     painter.text(
         rect.left_center() + Vec2::new(12.0, 0.0),
         Align2::LEFT_CENTER,
@@ -145,17 +168,22 @@ pub(crate) fn meter(ui: &mut egui::Ui, label: &str, right: &str, fraction: f32, 
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(11.5).color(theme::TEXT_SECONDARY));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(right).size(11.5).monospace().color(theme::TEXT_PRIMARY));
+            ui.label(
+                RichText::new(right)
+                    .size(11.5)
+                    .monospace()
+                    .color(theme::TEXT_PRIMARY),
+            );
         });
     });
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, Rounding::same(4.0), theme::BG_INPUT);
+    painter.rect_filled(rect, CornerRadius::same(4), theme::BG_INPUT);
     if frac > 0.002 {
         let fill_w = (rect.width() * frac).max(4.0);
         painter.rect_filled(
             Rect::from_min_size(rect.left_top(), Vec2::new(fill_w, rect.height())),
-            Rounding::same(4.0),
+            CornerRadius::same(4),
             color,
         );
     }
@@ -165,9 +193,13 @@ pub(crate) fn meter(ui: &mut egui::Ui, label: &str, right: &str, fraction: f32, 
 /// Read-only key/value line for info panels.
 pub(crate) fn info_row(ui: &mut egui::Ui, label: &str, value: &str, mono: bool) {
     ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(Vec2::new(180.0, 18.0), Layout::left_to_right(Align::Center), |ui| {
-            ui.label(RichText::new(label).size(12.0).color(theme::TEXT_MUTED));
-        });
+        ui.allocate_ui_with_layout(
+            Vec2::new(180.0, 18.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(RichText::new(label).size(12.0).color(theme::TEXT_MUTED));
+            },
+        );
         let rt = RichText::new(value).size(12.0).color(theme::TEXT_PRIMARY);
         let rt = if mono { rt.monospace() } else { rt };
         ui.label(rt);
@@ -178,7 +210,7 @@ pub(crate) fn icon_button(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> Respo
     let btn = egui::Button::new(RichText::new(icon).size(15.0))
         .fill(Color32::TRANSPARENT)
         .stroke(Stroke::NONE)
-        .rounding(Rounding::same(6.0))
+        .corner_radius(CornerRadius::same(6))
         .min_size(Vec2::new(28.0, 26.0));
     ui.add(btn).on_hover_text(tooltip)
 }
@@ -260,7 +292,7 @@ pub(crate) fn render_toasts(ctx: &egui::Context, toasts: &[Toast]) {
     if toasts.is_empty() {
         return;
     }
-    Area::new(Id::new("basalt_toasts"))
+    Area::new(Id::unique("basalt_toasts"))
         .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-18.0, -58.0))
         .order(Order::Foreground)
         .interactable(false)
@@ -279,11 +311,11 @@ pub(crate) fn render_toasts(ctx: &egui::Context, toasts: &[Toast]) {
                         ToastKind::Error => (egui_phosphor::regular::X_CIRCLE, theme::RED),
                         ToastKind::Info => (egui_phosphor::regular::INFO, theme::ACCENT),
                     };
-                    Frame::none()
+                    Frame::NONE
                         .fill(theme::BG_CARD_ALT.gamma_multiply(alpha.max(0.02)))
                         .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.55 * alpha)))
-                        .rounding(Rounding::same(9.0))
-                        .inner_margin(Margin::symmetric(12.0, 9.0))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(12, 9))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -311,7 +343,9 @@ pub(crate) fn render_toasts(ctx: &egui::Context, toasts: &[Toast]) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ConfirmAction {
     ResetConfig,
-    DeleteProfile(usize),
+    /// Stable preset id (not a list index: the list can change while the
+    /// dialog is open, e.g. an auto-save or another edit).
+    DeleteProfile(u64),
     ClearChat,
     StopServer,
     ClearLogs,
@@ -325,7 +359,11 @@ pub(crate) enum ConfirmResult {
     Cancelled,
 }
 
-pub(crate) fn render_confirm(ctx: &egui::Context, action: &ConfirmAction, body: &str) -> ConfirmResult {
+pub(crate) fn render_confirm(
+    ctx: &egui::Context,
+    action: &ConfirmAction,
+    body: &str,
+) -> ConfirmResult {
     let (title, confirm_label, danger) = match action {
         ConfirmAction::ResetConfig => ("Reset configuration", "Reset", true),
         ConfirmAction::DeleteProfile(_) => ("Delete preset", "Delete", true),
@@ -335,23 +373,45 @@ pub(crate) fn render_confirm(ctx: &egui::Context, action: &ConfirmAction, body: 
         ConfirmAction::ResetSettings => ("Reset app settings", "Reset", true),
     };
 
-    // Dim the whole app behind the dialog
-    let screen = ctx.screen_rect();
-    ctx.layer_painter(egui::LayerId::new(Order::Middle, Id::new("modal_overlay")))
-        .rect_filled(screen, Rounding::ZERO, Color32::from_black_alpha(150));
+    // The dialog owns keyboard input while open: drop focus from any text
+    // field behind it so typing cannot land in the app underneath.
+    if let Some(focused) = ctx.memory(|m| m.focused()) {
+        ctx.memory_mut(|m| m.surrender_focus(focused));
+    }
 
+    let screen = ctx.content_rect();
     let mut result = ConfirmResult::Open;
+
+    // Full-screen blocking backdrop in the top layer. Unlike the old paint-only
+    // dim layer, this area *senses clicks*: egui hands the press to the topmost
+    // layer, so widgets in the panels behind never receive it while the dialog
+    // is open. Clicking the backdrop cancels.
+    egui::Area::new(Id::unique("modal_backdrop"))
+        .order(Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(150));
+            if resp.clicked() {
+                result = ConfirmResult::Cancelled;
+            }
+        });
+
+    // Created after the backdrop in the same layer, so the dialog paints on top
+    // of it and receives clicks inside its own rect.
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
+        .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .frame(
-            Frame::none()
+            Frame::NONE
                 .fill(theme::BG_CARD)
                 .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                .rounding(Rounding::same(12.0))
-                .inner_margin(Margin::same(18.0))
-                .shadow(ctx.style().visuals.window_shadow),
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(18))
+                .shadow(ctx.global_style().visuals.window_shadow),
         )
         .show(ctx, |ui| {
             ui.set_width(340.0);
@@ -361,10 +421,13 @@ pub(crate) fn render_confirm(ctx: &egui::Context, action: &ConfirmAction, body: 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let confirm_color = if danger { theme::RED } else { theme::ACCENT };
                     let btn = egui::Button::new(
-                        RichText::new(confirm_label).size(12.5).strong().color(Color32::WHITE),
+                        RichText::new(confirm_label)
+                            .size(12.5)
+                            .strong()
+                            .color(Color32::WHITE),
                     )
                     .fill(confirm_color)
-                    .rounding(Rounding::same(7.0))
+                    .corner_radius(CornerRadius::same(7))
                     .min_size(Vec2::new(84.0, 28.0));
                     if ui.add(btn).clicked() {
                         result = ConfirmResult::Confirmed;
@@ -372,7 +435,7 @@ pub(crate) fn render_confirm(ctx: &egui::Context, action: &ConfirmAction, body: 
                     let cancel = egui::Button::new(RichText::new("Cancel").size(12.5))
                         .fill(theme::BG_CARD_ALT)
                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .rounding(Rounding::same(7.0))
+                        .corner_radius(CornerRadius::same(7))
                         .min_size(Vec2::new(84.0, 28.0));
                     if ui.add(cancel).clicked() {
                         result = ConfirmResult::Cancelled;
@@ -403,8 +466,10 @@ mod tests {
         let ctx = Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
         for pass in 0..2 {
-            let mut input = RawInput::default();
-            input.screen_rect = Some(screen);
+            let mut input = RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
             if pass == 1 {
                 input.events.push(Event::PointerButton {
                     pos,
@@ -413,14 +478,16 @@ mod tests {
                     modifiers: Default::default(),
                 });
             }
-            ctx.begin_pass(input);
-            let out = egui::CentralPanel::default().show(&ctx, |ui| {
-                ui.allocate_rect(widget_rect, Sense::click())
+            let mut down = false;
+            let output = ctx.run_ui(input, |ui| {
+                let out = egui::CentralPanel::default()
+                    .show(ui, |ui| ui.allocate_rect(widget_rect, Sense::click()));
+                render_toasts(&ctx, toasts);
+                down = out.inner.is_pointer_button_down_on();
             });
-            render_toasts(&ctx, toasts);
-            ctx.end_pass();
-            if pass == 1 && !out.inner.is_pointer_button_down_on {
-                return false;
+            output.drop_without_applying_deltas();
+            if pass == 1 {
+                return down;
             }
         }
         true
@@ -450,8 +517,109 @@ mod tests {
         };
         let far_widget = Rect::from_center_size(Pos2::new(400.0, 300.0), Vec2::splat(40.0));
         assert!(
-            press_reaches(far_widget, &[toast], Pos2::new(400.0, 300.0)),
+            press_reaches(
+                far_widget,
+                std::slice::from_ref(&toast),
+                Pos2::new(400.0, 300.0)
+            ),
             "a showing toast blocked a click far from the toast zone"
+        );
+
+        // Case 3: even directly under the toast (bottom-right zone), the click
+        // must reach the widget below — the toast layer is passive.
+        let under_toast = Rect::from_center_size(Pos2::new(1000.0, 720.0), Vec2::splat(40.0));
+        assert!(
+            press_reaches(under_toast, &[toast], Pos2::new(1000.0, 720.0)),
+            "a showing toast swallowed a click on the widget underneath it"
+        );
+    }
+
+    /// While the confirm dialog is open, a press on a widget behind it must
+    /// never reach that widget (the old dim layer was paint-only, so clicks
+    /// landed on whatever was underneath the modal).
+    #[test]
+    fn confirm_modal_blocks_clicks_to_widgets_behind() {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+        // Top-left corner, outside the centered dialog.
+        let widget_rect = Rect::from_min_size(Pos2::new(8.0, 8.0), Vec2::new(180.0, 36.0));
+        let pos = widget_rect.center();
+        let mut clicked = false;
+        let mut last_result = ConfirmResult::Open;
+        // The auto-sized dialog needs a warm-up frame to learn its real size;
+        // press on the pass after that so hit-testing sees the settled layout.
+        for pass in 0..4 {
+            let mut input = RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            if pass == 2 {
+                input.events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                });
+            }
+            if pass == 3 {
+                input.events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                });
+            }
+            let output = ctx.run_ui(input, |ui| {
+                let out = egui::CentralPanel::default()
+                    .show(ui, |ui| ui.allocate_rect(widget_rect, Sense::click()));
+                if out.inner.clicked() {
+                    clicked = true;
+                }
+                last_result = render_confirm(&ctx, &ConfirmAction::ClearChat, "Clear everything?");
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert!(
+            !clicked,
+            "a widget behind the open confirm dialog received a click"
+        );
+        // The press landed on the backdrop, which cancels the dialog.
+        assert_eq!(last_result, ConfirmResult::Cancelled);
+
+        // Sanity check: the same press reaches the widget when no modal is open.
+        assert!(press_reaches(widget_rect, &[], widget_rect.center()));
+    }
+
+    fn confirm_result_for_key(key: egui::Key) -> ConfirmResult {
+        let ctx = Context::default();
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+            ..Default::default()
+        };
+        input.events.push(Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+        let mut result = ConfirmResult::Open;
+        let output = ctx.run_ui(input, |_ui| {
+            result = render_confirm(&ctx, &ConfirmAction::ClearChat, "Clear everything?");
+        });
+        output.drop_without_applying_deltas();
+        result
+    }
+
+    #[test]
+    fn confirm_dialog_handles_enter_and_escape() {
+        assert_eq!(
+            confirm_result_for_key(egui::Key::Enter),
+            ConfirmResult::Confirmed
+        );
+        assert_eq!(
+            confirm_result_for_key(egui::Key::Escape),
+            ConfirmResult::Cancelled
         );
     }
 }

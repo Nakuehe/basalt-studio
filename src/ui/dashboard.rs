@@ -4,7 +4,7 @@ use crate::config::format_context_short;
 use crate::runner::{open_url, ProcessManager, ServerState};
 use crate::ui::widgets::{self as w, badge, card, kv_row, page_header, stat_card};
 use crate::{theme, BasaltStudioApp};
-use egui::{Color32, Frame, Margin, RichText, Rounding, Stroke, Vec2};
+use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
 use std::path::Path;
 
 impl BasaltStudioApp {
@@ -63,12 +63,17 @@ impl BasaltStudioApp {
                     |ui| {
                         changed |= ui
                             .add(
-                                egui::TextEdit::singleline(&mut self.store.active_config.basalt_dir)
-                                    .desired_width(420.0),
+                                egui::TextEdit::singleline(
+                                    &mut self.store.active_config.basalt_dir,
+                                )
+                                .desired_width(420.0),
                             )
                             .changed();
                         if ui
-                            .button(format!("{}  Browse...", egui_phosphor::regular::FOLDER_OPEN))
+                            .button(format!(
+                                "{}  Browse...",
+                                egui_phosphor::regular::FOLDER_OPEN
+                            ))
                             .clicked()
                         {
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
@@ -95,14 +100,18 @@ impl BasaltStudioApp {
                         )
                         .changed();
                     if ui
-                        .button(format!("{}  Browse...", egui_phosphor::regular::FOLDER_OPEN))
+                        .button(format!(
+                            "{}  Browse...",
+                            egui_phosphor::regular::FOLDER_OPEN
+                        ))
                         .clicked()
                     {
                         if let Some(file) = rfd::FileDialog::new()
                             .add_filter("Basalt Model", &["basalt"])
                             .pick_file()
                         {
-                            self.store.active_config.model_path = file.to_string_lossy().to_string();
+                            self.store.active_config.model_path =
+                                file.to_string_lossy().to_string();
                             changed = true;
                         }
                     }
@@ -121,7 +130,7 @@ impl BasaltStudioApp {
                     },
                 );
                 if changed {
-                    self.dirty = true;
+                    self.mark_dirty();
                 }
             },
         );
@@ -137,25 +146,41 @@ impl BasaltStudioApp {
             .unwrap_or("basalt")
             .to_string();
         let issues = ProcessManager::preflight(&cfg);
-        let port_free = ProcessManager::port_available(cfg.port);
+        let port_free = ProcessManager::port_available(&cfg.host, cfg.port);
         let server_down = matches!(self.pm.state, ServerState::Stopped | ServerState::Error(_));
 
         card(ui, "Preflight Check & Endpoint", None, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let (c1, t1) = if exe_ok {
-                    (theme::GREEN, format!("{}  {} found", egui_phosphor::regular::CHECK_CIRCLE, exe_name))
-                } else {
-                    (theme::RED, format!("{}  {} missing", egui_phosphor::regular::X_CIRCLE, exe_name))
-                };
-                let (c2, t2) = if model_ok {
                     (
                         theme::GREEN,
-                        format!("{}  .basalt model found", egui_phosphor::regular::CHECK_CIRCLE),
+                        format!(
+                            "{}  {} found",
+                            egui_phosphor::regular::CHECK_CIRCLE,
+                            exe_name
+                        ),
                     )
                 } else {
                     (
                         theme::RED,
-                        format!("{}  .basalt model missing", egui_phosphor::regular::X_CIRCLE),
+                        format!("{}  {} missing", egui_phosphor::regular::X_CIRCLE, exe_name),
+                    )
+                };
+                let (c2, t2) = if model_ok {
+                    (
+                        theme::GREEN,
+                        format!(
+                            "{}  .basalt model found",
+                            egui_phosphor::regular::CHECK_CIRCLE
+                        ),
+                    )
+                } else {
+                    (
+                        theme::RED,
+                        format!(
+                            "{}  .basalt model missing",
+                            egui_phosphor::regular::X_CIRCLE
+                        ),
                     )
                 };
                 badge(ui, &t1, c1.gamma_multiply(0.15), c1);
@@ -171,7 +196,11 @@ impl BasaltStudioApp {
             });
 
             // non-fatal warnings from preflight
-            let warns: Vec<&String> = issues.iter().filter(|i| !i.fatal).map(|i| &i.message).collect();
+            let warns: Vec<&String> = issues
+                .iter()
+                .filter(|i| !i.fatal)
+                .map(|i| &i.message)
+                .collect();
             for msg in warns {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -193,7 +222,7 @@ impl BasaltStudioApp {
                         .color(theme::TEXT_PRIMARY),
                 );
                 if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy base URL").clicked() {
-                    ui.output_mut(|o| o.copied_text = format!("{}/v1", cfg.local_url()));
+                    ui.ctx().copy_text(format!("{}/v1", cfg.local_url()));
                     self.toast("Base URL /v1 copied.");
                 }
                 let web_url = if !cfg.web_port.trim().is_empty() {
@@ -227,14 +256,11 @@ impl BasaltStudioApp {
                 } else {
                     "Not running"
                 };
-                ui.label(
-                    RichText::new(h_txt)
-                        .color(if self.pm.health_loaded {
-                            theme::GREEN
-                        } else {
-                            theme::TEXT_SECONDARY
-                        }),
-                );
+                ui.label(RichText::new(h_txt).color(if self.pm.health_loaded {
+                    theme::GREEN
+                } else {
+                    theme::TEXT_SECONDARY
+                }));
                 if let Some(up) = self.pm.uptime() {
                     ui.label(
                         RichText::new(format!("up {}", crate::hardware::format_uptime(up)))
@@ -252,13 +278,13 @@ impl BasaltStudioApp {
                 )
                 .default_open(false)
                 .show(ui, |ui| {
-                    Frame::none()
+                    Frame::NONE
                         .fill(theme::BG_INPUT)
-                        .rounding(Rounding::same(6.0))
-                        .inner_margin(Margin::same(8.0))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new(&self.pm.health_raw.clone())
+                                RichText::new(self.pm.health_raw.clone())
                                     .monospace()
                                     .size(11.0)
                                     .color(theme::TEXT_MUTED),
@@ -291,7 +317,7 @@ impl BasaltStudioApp {
                             .color(Color32::WHITE),
                     )
                     .fill(theme::ACCENT)
-                    .rounding(Rounding::same(7.0))
+                    .corner_radius(CornerRadius::same(7))
                     .min_size(Vec2::new(150.0, 30.0));
                     if ui.add(start).clicked() {
                         self.start_server();
@@ -305,7 +331,7 @@ impl BasaltStudioApp {
                             .color(Color32::WHITE),
                     )
                     .fill(theme::RED)
-                    .rounding(Rounding::same(7.0))
+                    .corner_radius(CornerRadius::same(7))
                     .min_size(Vec2::new(150.0, 30.0));
                     if ui.add(stop).clicked() {
                         self.request_stop();
@@ -338,10 +364,7 @@ impl BasaltStudioApp {
                     self.tab = crate::Tab::Logs;
                 }
                 if ui
-                    .button(format!(
-                        "{}  System Monitor",
-                        egui_phosphor::regular::PULSE
-                    ))
+                    .button(format!("{}  System Monitor", egui_phosphor::regular::PULSE))
                     .clicked()
                 {
                     self.tab = crate::Tab::System;
@@ -356,11 +379,11 @@ impl BasaltStudioApp {
             Some("Updates live as you change any option"),
             |ui| {
                 let cmd = self.store.active_config.build_command_preview();
-                Frame::none()
+                Frame::NONE
                     .fill(theme::BG_INPUT)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .rounding(Rounding::same(6.0))
-                    .inner_margin(Margin::same(10.0))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
@@ -377,7 +400,7 @@ impl BasaltStudioApp {
                         .button(format!("{}  Copy Command", egui_phosphor::regular::COPY))
                         .clicked()
                     {
-                        ui.output_mut(|o| o.copied_text = cmd.clone());
+                        ui.ctx().copy_text(cmd.clone());
                         self.toast("Command copied.");
                     }
                     if ui

@@ -8,8 +8,7 @@
 use egui::{Color32, ColorImage};
 
 fn hash2(ix: i32, iy: i32, seed: u32) -> f32 {
-    let mut h = (ix as u32)
-        .wrapping_mul(374761393)
+    let mut h = (ix as u32).wrapping_mul(374761393)
         ^ (iy as u32).wrapping_mul(668265263)
         ^ seed.wrapping_mul(1442695041);
     h ^= h >> 13;
@@ -92,13 +91,14 @@ pub fn topo_image(w: usize, h: usize) -> ColorImage {
             line = line * line * (3.0 - 2.0 * line);
 
             // The backdrop sits behind real content — keep it quiet enough not to compete.
-            let col = mix(mix(mix(gray, ember, warmth), amber, hot * 0.8), white, hot * hot * 0.55);
+            let col = mix(
+                mix(mix(gray, ember, warmth), amber, hot * 0.8),
+                white,
+                hot * hot * 0.55,
+            );
             let alpha = (0.34 + 0.16 * warmth + 0.28 * hot).min(1.0);
             pixels.push(mix(bg, col, (line * alpha).min(1.0)));
         }
     }
-    ColorImage {
-        size: [w, h],
-        pixels,
-    }
+    ColorImage::new([w, h], pixels)
 }

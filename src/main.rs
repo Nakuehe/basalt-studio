@@ -13,7 +13,7 @@ use config::{
 };
 use eframe::egui;
 use egui::{
-    Align, Color32, Frame, Layout, Margin, RichText, Rounding, ScrollArea, Sense, Stroke, Vec2,
+    Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Vec2,
 };
 use hardware::HardwareMonitor;
 use runner::{LogEntry, LogLevel, ProcessManager, ServerState};
@@ -57,10 +57,15 @@ pub(crate) struct BasaltStudioApp {
     pub save_retry_at: Option<Instant>,
     pub applied_scale: f32,
     pub topo_tex: egui::TextureHandle,
+    /// Receives the background-generated backdrop texture once, then `None`.
+    topo_rx: Option<std::sync::mpsc::Receiver<egui::ColorImage>>,
     pub hw: HardwareMonitor,
     pub chat: ChatState,
     pub modal: Option<ConfirmAction>,
     pub renaming_profile: Option<(usize, String)>,
+    /// Profile id whose rename field should grab focus and select all on its
+    /// next frame (set when the pencil button opens the editor).
+    pub rename_focus_pending: Option<u64>,
     pub model_filter: String,
     pub model_sort: String,
 }
@@ -68,25 +73,39 @@ pub(crate) struct BasaltStudioApp {
 impl BasaltStudioApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply_theme(&cc.egui_ctx);
-        // signature topographic backdrop of the Basalt console, generated once
+        // Signature topographic backdrop of the Basalt console. Generating
+        // the 1600x1000 image is CPU-heavy, so paint a flat placeholder first
+        // and swap in the real texture when the background worker finishes.
         let topo_tex = cc.egui_ctx.load_texture(
             "basalt_topo",
-            topo::topo_image(1600, 1000),
+            egui::ColorImage::new([1, 1], vec![theme::BG_ROOT]),
             egui::TextureOptions::LINEAR,
         );
-        let store = AppStore::load();
+        let (topo_tx, topo_rx) = std::sync::mpsc::channel();
+        {
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                let img = topo::topo_image(1600, 1000);
+                if topo_tx.send(img).is_ok() {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        let (store, load_warning) = AppStore::load();
         let scale = store.settings.ui_scale.clamp(0.8, 1.6);
         cc.egui_ctx.set_pixels_per_point(scale);
         let models = scan_models_dir(&store.models_dir);
         let mut pm = ProcessManager::new();
         pm.log_limit = store.settings.log_limit.max(500);
+        let ready_msg =
+            "[Basalt Studio] Ready. Select your Basalt folder and .basalt model in Dashboard.";
         let logs = vec![LogEntry {
             time: chrono::Local::now().format("%H:%M:%S").to_string(),
             level: LogLevel::Studio,
-            text: "[Basalt Studio] Ready. Select your Basalt folder and .basalt model in Dashboard."
-                .into(),
+            lower: ready_msg.to_lowercase(),
+            text: ready_msg.into(),
         }];
-        Self {
+        let mut app = Self {
             store,
             tab: Tab::Dashboard,
             pm,
@@ -103,13 +122,34 @@ impl BasaltStudioApp {
             save_retry_at: None,
             applied_scale: scale,
             topo_tex,
+            topo_rx: Some(topo_rx),
             hw: HardwareMonitor::new(),
             chat: ChatState::default(),
             modal: None,
             renaming_profile: None,
+            rename_focus_pending: None,
             model_filter: String::new(),
             model_sort: "name".to_string(),
+        };
+        if let Some(warning) = load_warning {
+            let text = format!("[Basalt Studio] {warning}");
+            app.logs.push(LogEntry {
+                time: chrono::Local::now().format("%H:%M:%S").to_string(),
+                level: LogLevel::Warn,
+                lower: text.to_lowercase(),
+                text,
+            });
+            app.push_toast(ToastKind::Error, warning);
         }
+        app
+    }
+
+    /// Mark the config as changed and (re)start the auto-save debounce timer.
+    /// Every edit must go through this so the save only fires once the user has
+    /// stopped typing for the debounce interval.
+    pub(crate) fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.dirty_since = Some(Instant::now());
     }
 
     // ---- toasts -------------------------------------------------------------
@@ -178,6 +218,7 @@ impl BasaltStudioApp {
             self.toast_error(format!("Failed to save config: {e}"));
         } else {
             self.dirty = false;
+            self.dirty_since = None;
         }
         let cfg = self.store.active_config.clone();
         self.pm.restart(cfg, &mut self.logs);
@@ -199,20 +240,26 @@ impl BasaltStudioApp {
         match action {
             ConfirmAction::ResetConfig => {
                 self.store.active_config = BasaltConfig::default_generic();
-                self.dirty = true;
+                self.mark_dirty();
                 self.toast("Reset to default configuration.");
             }
-            ConfirmAction::DeleteProfile(idx) => {
-                if *idx < self.store.profiles.len() {
-                    let name = self.store.profiles[*idx].name.clone();
-                    self.store.profiles.remove(*idx);
+            ConfirmAction::DeleteProfile(id) => {
+                // Delete by stable id, never by the index captured when the
+                // dialog opened: the list may have changed in the meantime.
+                if let Some(pos) = self.store.profiles.iter().position(|p| p.id == *id) {
+                    let name = self.store.profiles[pos].name.clone();
+                    self.store.profiles.remove(pos);
+                    self.renaming_profile = None;
+                    self.rename_focus_pending = None;
                     self.save_store();
                     self.toast(format!("Preset deleted: {name}"));
                 }
             }
             ConfirmAction::ClearChat => {
-                self.chat.messages.clear();
+                self.chat.stop();
+                self.chat.clear_history();
                 self.chat.stats = Default::default();
+                self.chat.started = None;
                 self.toast("Conversation cleared.");
             }
             ConfirmAction::StopServer => self.stop_now(),
@@ -233,11 +280,12 @@ impl BasaltStudioApp {
             ConfirmAction::ResetConfig => {
                 "Replace the active configuration with Basalt defaults? Paths, model selection and every engine option will be reset.".into()
             }
-            ConfirmAction::DeleteProfile(idx) => {
+            ConfirmAction::DeleteProfile(id) => {
                 let name = self
                     .store
                     .profiles
-                    .get(*idx)
+                    .iter()
+                    .find(|p| p.id == *id)
                     .map(|p| p.name.as_str())
                     .unwrap_or("?");
                 format!("Delete preset \"{name}\"? This cannot be undone.")
@@ -257,8 +305,20 @@ impl BasaltStudioApp {
 }
 
 impl eframe::App for BasaltStudioApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         // ---- background pumps -------------------------------------------------
+        if let Some(rx) = &self.topo_rx {
+            match rx.try_recv() {
+                Ok(img) => {
+                    self.topo_tex =
+                        ctx.load_texture("basalt_topo", img, egui::TextureOptions::LINEAR);
+                    self.topo_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.topo_rx = None,
+            }
+        }
         self.pm.poll_events(&mut self.logs);
         self.chat.poll();
         self.hw.poll();
@@ -272,13 +332,21 @@ impl eframe::App for BasaltStudioApp {
         self.pm.log_limit = self.store.settings.log_limit.max(500);
 
         // ---- auto-save (debounced) --------------------------------------------
+        // mark_dirty() restarts dirty_since on every edit, so this only fires
+        // once the user has stopped editing for the debounce interval.
+        if self.dirty && self.dirty_since.is_none() {
+            self.dirty_since = Some(Instant::now());
+        }
         if self.dirty {
-            if self.dirty_since.is_none() {
-                self.dirty_since = Some(Instant::now());
-            }
             if self.store.settings.auto_save
-                && self.dirty_since.map(|t| t.elapsed() > Duration::from_millis(1500)).unwrap_or(false)
-                && self.save_retry_at.map(|t| t.elapsed() > Duration::from_secs(10)).unwrap_or(true)
+                && self
+                    .dirty_since
+                    .map(|t| t.elapsed() > Duration::from_millis(1500))
+                    .unwrap_or(false)
+                && self
+                    .save_retry_at
+                    .map(|t| t.elapsed() > Duration::from_secs(10))
+                    .unwrap_or(true)
             {
                 match self.store.save() {
                     Ok(()) => {
@@ -312,14 +380,14 @@ impl eframe::App for BasaltStudioApp {
         }
 
         // ---- header -------------------------------------------------------------
-        egui::TopBottomPanel::top("header")
+        egui::Panel::top("header")
             .frame(
-                Frame::none()
+                Frame::NONE
                     .fill(theme::BG_SIDEBAR)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
-                    .inner_margin(Margin::symmetric(16.0, 10.0)),
+                    .inner_margin(Margin::symmetric(16, 10)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
                     w::hex_flower(ui.painter(), logo_rect);
@@ -344,7 +412,10 @@ impl eframe::App for BasaltStudioApp {
                     );
                     w::badge(
                         ui,
-                        &format!("ctx {}", format_context_short(self.store.active_config.max_context)),
+                        &format!(
+                            "ctx {}",
+                            format_context_short(self.store.active_config.max_context)
+                        ),
                         theme::BG_CARD_ALT,
                         theme::TEXT_SECONDARY,
                     );
@@ -363,12 +434,19 @@ impl eframe::App for BasaltStudioApp {
                         } else {
                             format!("{}  START SERVER", egui_phosphor::regular::PLAY)
                         };
-                        let btn_color = if running || stopping { theme::RED } else { theme::ACCENT };
+                        let btn_color = if running || stopping {
+                            theme::RED
+                        } else {
+                            theme::ACCENT
+                        };
                         let btn = egui::Button::new(
-                            RichText::new(btn_text).size(12.5).strong().color(Color32::WHITE),
+                            RichText::new(btn_text)
+                                .size(12.5)
+                                .strong()
+                                .color(Color32::WHITE),
                         )
                         .fill(btn_color)
-                        .rounding(Rounding::same(7.0))
+                        .corner_radius(CornerRadius::same(7))
                         .min_size(Vec2::new(150.0, 30.0));
                         if ui.add_enabled(!stopping, btn).clicked() {
                             if running {
@@ -393,19 +471,24 @@ impl eframe::App for BasaltStudioApp {
                         // open web UI if configured
                         let cfg = self.store.active_config.clone();
                         if !cfg.web_port.trim().is_empty() {
-                            let host = if cfg.web_host.trim().is_empty() || cfg.web_host == "0.0.0.0" {
-                                "127.0.0.1"
-                            } else {
-                                cfg.web_host.trim()
-                            };
+                            let host =
+                                if cfg.web_host.trim().is_empty() || cfg.web_host == "0.0.0.0" {
+                                    "127.0.0.1"
+                                } else {
+                                    cfg.web_host.trim()
+                                };
                             let url = format!("http://{}:{}", host, cfg.web_port.trim());
-                            if w::icon_button(ui, egui_phosphor::regular::GLOBE, "Open web UI").clicked() {
+                            if w::icon_button(ui, egui_phosphor::regular::GLOBE, "Open web UI")
+                                .clicked()
+                            {
                                 runner::open_url(&url);
                             }
                         }
 
-                        if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy API URL").clicked() {
-                            ui.output_mut(|o| o.copied_text = cfg.local_url());
+                        if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy API URL")
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(cfg.local_url());
                             self.toast("API URL copied.");
                         }
 
@@ -415,14 +498,14 @@ impl eframe::App for BasaltStudioApp {
             });
 
         // ---- bottom command bar ---------------------------------------------------
-        egui::TopBottomPanel::bottom("cmd_bar")
+        egui::Panel::bottom("cmd_bar")
             .frame(
-                Frame::none()
+                Frame::NONE
                     .fill(theme::BG_SIDEBAR)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
-                    .inner_margin(Margin::symmetric(14.0, 8.0)),
+                    .inner_margin(Margin::symmetric(14, 8)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("CMD:")
@@ -454,17 +537,25 @@ impl eframe::App for BasaltStudioApp {
                                 if self.dirty { " •" } else { "" }
                             ))
                             .size(12.0)
-                            .color(if self.dirty { Color32::WHITE } else { theme::TEXT_PRIMARY }),
+                            .color(if self.dirty {
+                                Color32::WHITE
+                            } else {
+                                theme::TEXT_PRIMARY
+                            }),
                         )
-                        .fill(if self.dirty { theme::ACCENT } else { theme::BG_CARD_ALT })
-                        .rounding(Rounding::same(7.0));
+                        .fill(if self.dirty {
+                            theme::ACCENT
+                        } else {
+                            theme::BG_CARD_ALT
+                        })
+                        .corner_radius(CornerRadius::same(7));
                         if ui.add(save_btn).clicked() {
                             self.save_store();
                         }
                         if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy full command")
                             .clicked()
                         {
-                            ui.output_mut(|o| o.copied_text = preview.clone());
+                            ui.ctx().copy_text(preview.clone());
                             self.toast("Command copied to clipboard.");
                         }
                     });
@@ -472,41 +563,76 @@ impl eframe::App for BasaltStudioApp {
             });
 
         // ---- sidebar ----------------------------------------------------------------
-        egui::SidePanel::left("sidebar")
+        egui::Panel::left("sidebar")
             .resizable(false)
-            .exact_width(208.0)
+            .exact_size(208.0)
             .frame(
-                Frame::none()
+                Frame::NONE
                     .fill(theme::BG_SIDEBAR)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
-                    .inner_margin(Margin::symmetric(10.0, 12.0)),
+                    .inner_margin(Margin::symmetric(10, 12)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 // Number-tab shortcuts fire only when no widget holds focus, so
                 // typing in a text field never jumps tabs.
                 if self.modal.is_none() && ui.memory(|m| m.focused()).is_none() {
                     let num_tab = ui.ctx().input(|i| {
-                        if i.key_pressed(egui::Key::Num1) { Some(Tab::Dashboard) }
-                        else if i.key_pressed(egui::Key::Num2) { Some(Tab::Chat) }
-                        else if i.key_pressed(egui::Key::Num3) { Some(Tab::Models) }
-                        else if i.key_pressed(egui::Key::Num4) { Some(Tab::Logs) }
-                        else if i.key_pressed(egui::Key::Num5) { Some(Tab::ContextKv) }
-                        else if i.key_pressed(egui::Key::Num6) { Some(Tab::DraftingPerf) }
-                        else if i.key_pressed(egui::Key::Num7) { Some(Tab::MemoryCache) }
-                        else if i.key_pressed(egui::Key::Num8) { Some(Tab::Sampling) }
-                        else if i.key_pressed(egui::Key::Num9) { Some(Tab::GpuExtra) }
-                        else if i.key_pressed(egui::Key::Num0) { Some(Tab::ServerApi) }
-                        else { None }
+                        if i.key_pressed(egui::Key::Num1) {
+                            Some(Tab::Dashboard)
+                        } else if i.key_pressed(egui::Key::Num2) {
+                            Some(Tab::Chat)
+                        } else if i.key_pressed(egui::Key::Num3) {
+                            Some(Tab::Models)
+                        } else if i.key_pressed(egui::Key::Num4) {
+                            Some(Tab::Logs)
+                        } else if i.key_pressed(egui::Key::Num5) {
+                            Some(Tab::ContextKv)
+                        } else if i.key_pressed(egui::Key::Num6) {
+                            Some(Tab::DraftingPerf)
+                        } else if i.key_pressed(egui::Key::Num7) {
+                            Some(Tab::MemoryCache)
+                        } else if i.key_pressed(egui::Key::Num8) {
+                            Some(Tab::Sampling)
+                        } else if i.key_pressed(egui::Key::Num9) {
+                            Some(Tab::GpuExtra)
+                        } else if i.key_pressed(egui::Key::Num0) {
+                            Some(Tab::ServerApi)
+                        } else {
+                            None
+                        }
                     });
                     if let Some(t) = num_tab {
                         self.tab = t;
                     }
                 }
-                ui.label(RichText::new("CONTROL").size(10.5).strong().color(theme::TEXT_MUTED));
+                ui.label(
+                    RichText::new("CONTROL")
+                        .size(10.5)
+                        .strong()
+                        .color(theme::TEXT_MUTED),
+                );
                 ui.add_space(4.0);
-                w::nav_item(ui, &mut self.tab, Tab::Dashboard, egui_phosphor::regular::GAUGE, "Dashboard");
-                w::nav_item(ui, &mut self.tab, Tab::Chat, egui_phosphor::regular::CHAT_TEXT, "Chat");
-                w::nav_item(ui, &mut self.tab, Tab::Models, egui_phosphor::regular::CUBE, "Models (.basalt)");
+                w::nav_item(
+                    ui,
+                    &mut self.tab,
+                    Tab::Dashboard,
+                    egui_phosphor::regular::GAUGE,
+                    "Dashboard",
+                );
+                w::nav_item(
+                    ui,
+                    &mut self.tab,
+                    Tab::Chat,
+                    egui_phosphor::regular::CHAT_TEXT,
+                    "Chat",
+                );
+                w::nav_item(
+                    ui,
+                    &mut self.tab,
+                    Tab::Models,
+                    egui_phosphor::regular::CUBE,
+                    "Models (.basalt)",
+                );
                 w::nav_item(
                     ui,
                     &mut self.tab,
@@ -516,25 +642,94 @@ impl eframe::App for BasaltStudioApp {
                 );
 
                 ui.add_space(12.0);
-                ui.label(RichText::new("ENGINE").size(10.5).strong().color(theme::TEXT_MUTED));
+                ui.label(
+                    RichText::new("ENGINE")
+                        .size(10.5)
+                        .strong()
+                        .color(theme::TEXT_MUTED),
+                );
                 ui.add_space(4.0);
-                w::nav_item(ui, &mut self.tab, Tab::ContextKv, egui_phosphor::regular::ARROWS_OUT, "Context & KV Cache");
-                w::nav_item(ui, &mut self.tab, Tab::DraftingPerf, egui_phosphor::regular::LIGHTNING, "Drafting & Prefill");
-                w::nav_item(ui, &mut self.tab, Tab::MemoryCache, egui_phosphor::regular::DATABASE, "Memory & Experts");
-                w::nav_item(ui, &mut self.tab, Tab::Sampling, egui_phosphor::regular::SLIDERS_HORIZONTAL, "Sampling & Thinking");
-                w::nav_item(ui, &mut self.tab, Tab::GpuExtra, egui_phosphor::regular::CPU, "GPUs & Advanced");
+                w::nav_item(
+                    ui,
+                    &mut self.tab,
+                    Tab::ContextKv,
+                    egui_phosphor::regular::ARROWS_OUT,
+                    "Context & KV Cache",
+                );
+                w::nav_item(
+                    ui,
+                    &mut self.tab,
+                    Tab::DraftingPerf,
+                    egui_phosphor::regular::LIGHTNING,
+                    "Drafting & Prefill",
+                );
+                w::nav_item(
+                    ui,
+                    &mut self.tab,
+                    Tab::MemoryCache,
+                    egui_phosphor::regular::DATABASE,
+                    "Memory & Experts",
+                );
+                w::nav_item(
+                    ui,
+                    &mut self.tab,
+                    Tab::Sampling,
+                    egui_phosphor::regular::SLIDERS_HORIZONTAL,
+                    "Sampling & Thinking",
+                );
+                w::nav_item(
+                    ui,
+                    &mut self.tab,
+                    Tab::GpuExtra,
+                    egui_phosphor::regular::CPU,
+                    "GPUs & Advanced",
+                );
 
                 ui.add_space(12.0);
-                ui.label(RichText::new("SERVER").size(10.5).strong().color(theme::TEXT_MUTED));
+                ui.label(
+                    RichText::new("SERVER")
+                        .size(10.5)
+                        .strong()
+                        .color(theme::TEXT_MUTED),
+                );
                 ui.add_space(4.0);
-                w::nav_item(ui, &mut self.tab, Tab::ServerApi, egui_phosphor::regular::GLOBE, "Server & API");
-                w::nav_item(ui, &mut self.tab, Tab::Profiles, egui_phosphor::regular::BOOKMARK_SIMPLE, "Presets & Export");
+                w::nav_item(
+                    ui,
+                    &mut self.tab,
+                    Tab::ServerApi,
+                    egui_phosphor::regular::GLOBE,
+                    "Server & API",
+                );
+                w::nav_item(
+                    ui,
+                    &mut self.tab,
+                    Tab::Profiles,
+                    egui_phosphor::regular::BOOKMARK_SIMPLE,
+                    "Presets & Export",
+                );
 
                 ui.add_space(12.0);
-                ui.label(RichText::new("SYSTEM").size(10.5).strong().color(theme::TEXT_MUTED));
+                ui.label(
+                    RichText::new("SYSTEM")
+                        .size(10.5)
+                        .strong()
+                        .color(theme::TEXT_MUTED),
+                );
                 ui.add_space(4.0);
-                w::nav_item(ui, &mut self.tab, Tab::System, egui_phosphor::regular::PULSE, "System Monitor");
-                w::nav_item(ui, &mut self.tab, Tab::Settings, egui_phosphor::regular::GEAR, "Settings");
+                w::nav_item(
+                    ui,
+                    &mut self.tab,
+                    Tab::System,
+                    egui_phosphor::regular::PULSE,
+                    "System Monitor",
+                );
+                w::nav_item(
+                    ui,
+                    &mut self.tab,
+                    Tab::Settings,
+                    egui_phosphor::regular::GEAR,
+                    "Settings",
+                );
 
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.add_space(6.0);
@@ -564,38 +759,40 @@ impl eframe::App for BasaltStudioApp {
 
         // ---- central content ----------------------------------------------------------
         egui::CentralPanel::default()
-            .frame(Frame::none().inner_margin(Margin::same(18.0)))
-            .show(ctx, |ui| {
+            .frame(Frame::NONE.inner_margin(Margin::same(18)))
+            .show(ui, |ui| {
                 w::topo_backdrop(ui, &self.topo_tex);
                 match self.tab {
-                Tab::Chat => self.ui_chat(ui),
-                Tab::Logs => self.ui_logs(ui),
-                _ => {
-                    ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        match self.tab {
-                            Tab::Dashboard => self.ui_dashboard(ui),
-                            Tab::Models => self.ui_models(ui),
-                            Tab::ContextKv => self.ui_context_kv(ui),
-                            Tab::DraftingPerf => self.ui_drafting_perf(ui),
-                            Tab::MemoryCache => self.ui_memory_cache(ui),
-                            Tab::ServerApi => self.ui_server_api(ui),
-                            Tab::Sampling => self.ui_sampling(ui),
-                            Tab::GpuExtra => self.ui_gpu_extra(ui),
-                            Tab::Profiles => self.ui_profiles(ui),
-                            Tab::System => self.ui_system(ui),
-                            Tab::Settings => self.ui_app_settings(ui),
-                            Tab::Chat | Tab::Logs => unreachable!(),
-                        }
-                    });
-                }
+                    Tab::Chat => self.ui_chat(ui),
+                    Tab::Logs => self.ui_logs(ui),
+                    _ => {
+                        ScrollArea::vertical()
+                            .auto_shrink([false; 2])
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                match self.tab {
+                                    Tab::Dashboard => self.ui_dashboard(ui),
+                                    Tab::Models => self.ui_models(ui),
+                                    Tab::ContextKv => self.ui_context_kv(ui),
+                                    Tab::DraftingPerf => self.ui_drafting_perf(ui),
+                                    Tab::MemoryCache => self.ui_memory_cache(ui),
+                                    Tab::ServerApi => self.ui_server_api(ui),
+                                    Tab::Sampling => self.ui_sampling(ui),
+                                    Tab::GpuExtra => self.ui_gpu_extra(ui),
+                                    Tab::Profiles => self.ui_profiles(ui),
+                                    Tab::System => self.ui_system(ui),
+                                    Tab::Settings => self.ui_app_settings(ui),
+                                    Tab::Chat | Tab::Logs => unreachable!(),
+                                }
+                            });
+                    }
                 }
             });
 
         // ---- modal --------------------------------------------------------------------
         if let Some(action) = self.modal.clone() {
             let body = self.modal_body(&action);
-            match w::render_confirm(ctx, &action, &body) {
+            match w::render_confirm(&ctx, &action, &body) {
                 ConfirmResult::Confirmed => {
                     self.modal = None;
                     self.run_confirm(&action);
@@ -606,14 +803,17 @@ impl eframe::App for BasaltStudioApp {
         }
 
         // ---- toasts ----------------------------------------------------------------------
-        w::render_toasts(ctx, &self.toasts);
+        w::render_toasts(&ctx, &self.toasts);
 
         // ---- repaint policy ----------------------------------------------------------------
         let animating = self.chat.streaming
             || self.modal.is_some()
             || matches!(
                 self.pm.state,
-                ServerState::Running | ServerState::Starting | ServerState::SyncingPython | ServerState::Stopping
+                ServerState::Running
+                    | ServerState::Starting
+                    | ServerState::SyncingPython
+                    | ServerState::Stopping
             )
             || !self.toasts.is_empty();
         ctx.request_repaint_after(Duration::from_millis(if animating { 100 } else { 400 }));
@@ -631,11 +831,11 @@ fn status_pill(ui: &mut egui::Ui, pm: &ProcessManager) {
         ServerState::Stopping => ("Stopping…", theme::TEXT_MUTED, true),
         ServerState::Error(_) => ("Error", theme::RED, false),
     };
-    let resp = Frame::none()
+    let resp = Frame::NONE
         .fill(color.gamma_multiply(0.12))
         .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.45)))
-        .rounding(Rounding::same(99.0))
-        .inner_margin(Margin::symmetric(10.0, 5.0))
+        .corner_radius(CornerRadius::same(99))
+        .inner_margin(Margin::symmetric(10, 5))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;

@@ -1,4 +1,7 @@
-use egui::{Color32, FontData, FontDefinitions, FontFamily, Margin, Rounding, Stroke, Style, Visuals};
+use egui::{
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Margin, Stroke, Style, Visuals,
+};
+use std::sync::Arc;
 
 // Basalt console palette, aligned with basalt-desktop's UI constants
 // (BG 0x0e1114, FG 0xe9ecee, DIM 0x74777e, ACCENT 0xff7a3d, LINE 0x28313a)
@@ -28,11 +31,15 @@ pub fn apply_theme(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
         "geist".to_owned(),
-        FontData::from_static(include_bytes!("../assets/fonts/Geist.ttf")),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../assets/fonts/Geist.ttf"
+        ))),
     );
     fonts.font_data.insert(
         "geist_mono".to_owned(),
-        FontData::from_static(include_bytes!("../assets/fonts/GeistMono.ttf")),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../assets/fonts/GeistMono.ttf"
+        ))),
     );
     if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
         list.insert(0, "geist".to_owned());
@@ -52,7 +59,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.panel_fill = BG_ROOT;
     visuals.faint_bg_color = BG_CARD;
     visuals.extreme_bg_color = BG_INPUT;
-    visuals.code_bg_color = BG_INPUT;
+    visuals.code.bg_color = BG_INPUT;
 
     visuals.selection.bg_fill = ACCENT.gamma_multiply(0.35);
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
@@ -60,47 +67,47 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.widgets.noninteractive.bg_fill = BG_CARD;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SOFT);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.noninteractive.rounding = Rounding::same(8.0);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
 
     visuals.widgets.inactive.bg_fill = BG_CARD_ALT;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.inactive.rounding = Rounding::same(7.0);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(7);
 
     visuals.widgets.hovered.bg_fill = RAISED;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.7));
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.hovered.rounding = Rounding::same(7.0);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(7);
 
     visuals.widgets.active.bg_fill = ACCENT.gamma_multiply(0.28);
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.active.rounding = Rounding::same(7.0);
+    visuals.widgets.active.corner_radius = CornerRadius::same(7);
 
     visuals.widgets.open.bg_fill = BG_CARD_ALT;
     visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, BORDER);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.open.rounding = Rounding::same(7.0);
+    visuals.widgets.open.corner_radius = CornerRadius::same(7);
 
     visuals.window_shadow = egui::epaint::Shadow {
-        offset: egui::vec2(0.0, 6.0),
-        blur: 24.0,
-        spread: 0.0,
+        offset: [0, 6],
+        blur: 24,
+        spread: 0,
         color: Color32::from_black_alpha(120),
     };
     visuals.popup_shadow = egui::epaint::Shadow {
-        offset: egui::vec2(0.0, 4.0),
-        blur: 16.0,
-        spread: 0.0,
+        offset: [0, 4],
+        blur: 16,
+        spread: 0,
         color: Color32::from_black_alpha(110),
     };
-    visuals.window_rounding = Rounding::same(12.0);
-    visuals.menu_rounding = Rounding::same(8.0);
+    visuals.window_corner_radius = CornerRadius::same(12);
+    visuals.menu_corner_radius = CornerRadius::same(8);
 
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(8.0, 7.0);
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
-    style.spacing.window_margin = Margin::same(14.0);
-    style.spacing.menu_margin = Margin::same(6.0);
-    ctx.set_style(style);
+    style.spacing.window_margin = Margin::same(14);
+    style.spacing.menu_margin = Margin::same(6);
+    ctx.set_global_style(style);
 }
