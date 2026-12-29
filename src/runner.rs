@@ -36,13 +36,11 @@ const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const HEALTH_BODY_LIMIT: usize = 64 * 1024;
 const MONITOR_TICK: Duration = Duration::from_millis(100);
 
-// hides the console popup on Windows; no-op elsewhere so the app builds everywhere
+// hides the console popup on Windows (only called from the Windows spawn path)
 #[cfg(windows)]
 fn hide_window(cmd: &mut Command) {
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 }
-#[cfg(not(windows))]
-fn hide_window(_cmd: &mut Command) {}
 
 /// Spawn configuration for every child process we start: hidden console on
 /// Windows, own process group on Unix so stop can kill the whole tree.
