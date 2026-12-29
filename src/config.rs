@@ -592,10 +592,12 @@ impl BasaltConfig {
         args
     }
 
+    /// Human-readable command line for the UI, logs and copy button. Secret
+    /// values are masked so a copied/logged preview never leaks the API key.
     pub fn build_command_preview(&self) -> String {
         let exe = self.basalt_exe_path();
         let mut parts = vec![quote_if_needed(&exe.to_string_lossy())];
-        for arg in self.build_args() {
+        for arg in mask_secret_args(&self.build_args(), &self.api_key) {
             parts.push(quote_if_needed(&arg));
         }
         parts.join(" ")
@@ -603,16 +605,22 @@ impl BasaltConfig {
 
     pub fn export_bat(&self) -> String {
         let mut bat = String::new();
-        bat.push_str("@echo off\r\nsetlocal\r\n\r\n");
+        bat.push_str("@echo off\r\nsetlocal DisableDelayedExpansion\r\n\r\n");
         bat.push_str(&format!(
             "set \"BASALT_DIR={}\"\r\n",
-            self.basalt_dir.trim()
+            bat_set_value(self.basalt_dir.trim())
         ));
         bat.push_str("set \"BASALT=%BASALT_DIR%\\bin\\basalt.exe\"\r\n");
-        bat.push_str(&format!("set \"MODEL={}\"\r\n", self.model_path.trim()));
+        bat.push_str(&format!(
+            "set \"MODEL={}\"\r\n",
+            bat_set_value(self.model_path.trim())
+        ));
         bat.push_str(&format!("set \"PORT={}\"\r\n", self.port));
         if !self.api_key.trim().is_empty() {
-            bat.push_str(&format!("set \"API_KEY={}\"\r\n", self.api_key.trim()));
+            bat.push_str(&format!(
+                "set \"API_KEY={}\"\r\n",
+                bat_set_value(self.api_key.trim())
+            ));
         }
         bat.push_str("\r\ncd /d \"%BASALT_DIR%\"\r\n\r\n");
         if self.run_uv_sync {
@@ -629,7 +637,7 @@ impl BasaltConfig {
             } else if !self.api_key.trim().is_empty() && a == self.api_key.trim() {
                 cmd_parts.push("\"%API_KEY%\"".to_string());
             } else {
-                cmd_parts.push(quote_if_needed(&a));
+                cmd_parts.push(quote_for_bat(&a));
             }
         }
         bat.push_str(&cmd_parts.join(" "));
@@ -713,31 +721,201 @@ impl BasaltConfig {
     }
 }
 
+/// Quote an argument for the readable command preview: whitespace, quotes or
+/// any cmd.exe metacharacter force double quotes (with `\"` for inner quotes).
 fn quote_if_needed(s: &str) -> String {
-    if s.contains(' ') || s.contains('\t') {
-        format!("\"{}\"", s)
+    let needs_quotes = s.is_empty()
+        || s.chars().any(|c| {
+            c.is_whitespace()
+                || matches!(c, '"' | '&' | '|' | '<' | '>' | '^' | '(' | ')' | '%' | '!')
+        });
+    if needs_quotes {
+        format!("\"{}\"", s.replace('"', "\\\""))
     } else {
         s.to_string()
     }
 }
 
+fn is_api_key_flag(flag: &str) -> bool {
+    flag.eq_ignore_ascii_case("--api-key") || flag.eq_ignore_ascii_case("--api_key")
+}
+
+/// Replace API-key values in an argument list with `****`: both the configured
+/// `api_key` wherever it appears and any `--api-key VALUE` / `--api-key=VALUE`
+/// written into the extra args field.
+fn mask_secret_args(args: &[String], api_key: &str) -> Vec<String> {
+    let key = api_key.trim();
+    let mut out = Vec::with_capacity(args.len());
+    let mut mask_next = false;
+    for arg in args {
+        if mask_next {
+            out.push("****".to_string());
+            mask_next = false;
+            continue;
+        }
+        if is_api_key_flag(arg) {
+            mask_next = true;
+            out.push(arg.clone());
+            continue;
+        }
+        if let Some((flag, _)) = arg.split_once('=') {
+            if is_api_key_flag(flag) {
+                out.push(format!("{flag}=****"));
+                continue;
+            }
+        }
+        if !key.is_empty() && arg == key {
+            out.push("****".to_string());
+        } else {
+            out.push(arg.clone());
+        }
+    }
+    out
+}
+
+/// Escape one value for `set "NAME=value"` in a batch file: `%` is doubled so
+/// cmd does not expand it, and `"` (impossible in Windows paths) is dropped so
+/// it cannot terminate the quoted form. Callers run under
+/// `setlocal DisableDelayedExpansion`, so `!` is literal.
+fn bat_set_value(value: &str) -> String {
+    value.replace('%', "%%").replace('"', "")
+}
+
+/// Quote one argument for use on a batch file's command line. `%` is doubled
+/// (batch expansion still applies inside quotes); the CRT rules for
+/// backslashes and quotes are applied so embedded spaces, `&`, `|`, `^`, `(`, `)`
+/// and quotes reach the child process verbatim.
+fn quote_for_bat(s: &str) -> String {
+    crt_quote_token(&s.replace('%', "%%"))
+}
+
+/// Quote one argv token so [`split_cli_tokens`] reads it back verbatim, using
+/// the Windows CRT rules (quotes only when needed; backslashes doubled before
+/// an embedded quote or the closing quote).
+fn crt_quote_token(s: &str) -> String {
+    let needs_quotes = s.is_empty()
+        || s.chars().any(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '&' | '|' | '<' | '>' | '^' | '(' | ')' | '!' | ',' | ';' | '=' | '"' | '%'
+                )
+        });
+    if !needs_quotes {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for c in s.chars() {
+        match c {
+            '\\' => {
+                backslashes += 1;
+                out.push('\\');
+            }
+            '"' => {
+                // 2n+1 backslashes before a quote -> n backslashes + literal quote.
+                out.extend(std::iter::repeat_n('\\', backslashes + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                backslashes = 0;
+                out.push(c);
+            }
+        }
+    }
+    // Backslashes before the closing quote must be doubled (2n -> n literal).
+    out.extend(std::iter::repeat_n('\\', backslashes));
+    out.push('"');
+    out
+}
+
+/// Drop `--api-key VALUE`, `--api-key=VALUE` and `--api_key ...` from raw extra
+/// args, re-quoting what remains so the field still round-trips.
+fn strip_secret_extra_args(extra_args: &str) -> String {
+    let mut kept = Vec::new();
+    let mut skip_next = false;
+    for token in split_cli_tokens(extra_args) {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if is_api_key_flag(&token) {
+            skip_next = true;
+            continue;
+        }
+        if let Some((flag, _)) = token.split_once('=') {
+            if is_api_key_flag(flag) {
+                continue;
+            }
+        }
+        kept.push(crt_quote_token(&token));
+    }
+    kept.join(" ")
+}
+
+/// Presets stripped of secrets, safe to write into a shareable library file:
+/// API key, key-file path and inline `--api-key` extra flags are removed.
+pub fn presets_without_secrets(profiles: &[SavedProfile]) -> Vec<SavedProfile> {
+    profiles
+        .iter()
+        .map(|p| {
+            let mut p = p.clone();
+            p.config.api_key.clear();
+            p.config.api_key_file.clear();
+            p.config.extra_args = strip_secret_extra_args(&p.config.extra_args);
+            p
+        })
+        .collect()
+}
+
+/// Split the extra-args field into argv using the Windows CRT rules: quotes
+/// group text, `\"` is a literal quote, backslashes before a quote follow the
+/// 2n/2n+1 rule, and an unterminated quote runs to the end of the input.
 fn split_cli_tokens(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
+    let mut in_token = false;
     let mut in_quotes = false;
-    let chars = input.chars().peekable();
-    for c in chars {
+    let mut backslashes = 0usize;
+    for c in input.chars() {
         match c {
-            '"' => in_quotes = !in_quotes,
+            '\\' => backslashes += 1,
+            '"' => {
+                current.extend(std::iter::repeat_n('\\', backslashes / 2));
+                if backslashes % 2 == 1 {
+                    current.push('"');
+                } else {
+                    in_quotes = !in_quotes;
+                }
+                backslashes = 0;
+                in_token = true;
+            }
             ' ' | '\t' | '\n' | '\r' if !in_quotes => {
-                if !current.is_empty() {
+                if backslashes > 0 {
+                    current.extend(std::iter::repeat_n('\\', backslashes));
+                    backslashes = 0;
+                    in_token = true;
+                }
+                if in_token {
                     tokens.push(std::mem::take(&mut current));
+                    in_token = false;
                 }
             }
-            _ => current.push(c),
+            _ => {
+                current.extend(std::iter::repeat_n('\\', backslashes));
+                backslashes = 0;
+                current.push(c);
+                in_token = true;
+            }
         }
     }
-    if !current.is_empty() {
+    if backslashes > 0 {
+        current.extend(std::iter::repeat_n('\\', backslashes));
+        in_token = true;
+    }
+    if in_token {
         tokens.push(current);
     }
     tokens
@@ -855,14 +1033,121 @@ fn unique_backup_path(path: &Path) -> PathBuf {
     }
 }
 
-impl AppStore {
-    pub fn config_path() -> PathBuf {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                return dir.join("basalt_studio_config.json");
-            }
+const CONFIG_FILE_NAME: &str = "basalt_studio_config.json";
+
+/// Directory for the config when the folder next to the executable is not
+/// writable (e.g. Program Files): `%APPDATA%\Basalt Studio` on Windows,
+/// `$XDG_CONFIG_HOME/basalt-studio` or `~/.config/basalt-studio` elsewhere.
+fn user_config_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("APPDATA")
+            .or_else(|| std::env::var_os("LOCALAPPDATA"))
+            .map(PathBuf::from)
+            .map(|d| d.join("Basalt Studio"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .map(|d| d.join("basalt-studio"))
+    }
+}
+
+/// Can a file be created in `dir`? Probes with a unique scratch file that is
+/// removed right away. Used once at startup to choose the config location.
+fn dir_is_writable(dir: &Path) -> bool {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let probe = dir.join(format!(
+        ".basalt-studio-write-test-{}-{nanos}",
+        std::process::id()
+    ));
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
         }
-        PathBuf::from("basalt_studio_config.json")
+        Err(_) => false,
+    }
+}
+
+fn resolve_config_path(exe_dir: Option<&Path>, fallback_dir: Option<&Path>) -> PathBuf {
+    let writable = exe_dir.map(dir_is_writable).unwrap_or(false);
+    resolve_config_path_with(exe_dir, fallback_dir, writable)
+}
+
+/// Pick the config file to use:
+/// - a portable config beside the exe is authoritative while that folder is
+///   writable (the historical location, kept for compatibility);
+/// - if the folder is read-only, use the per-user directory, copying the
+///   portable file there once so the first run does not lose its settings;
+/// - if no config exists yet, prefer the exe folder when writable, else the
+///   per-user directory;
+/// - with no usable location at all, fall back to a relative file name.
+fn resolve_config_path_with(
+    exe_dir: Option<&Path>,
+    fallback_dir: Option<&Path>,
+    exe_writable: bool,
+) -> PathBuf {
+    let exe_cfg = exe_dir.map(|d| d.join(CONFIG_FILE_NAME));
+    let fb_cfg = fallback_dir.map(|d| d.join(CONFIG_FILE_NAME));
+
+    if let (Some(exe_cfg), Some(fb_cfg)) = (&exe_cfg, &fb_cfg) {
+        if exe_cfg.is_file() {
+            if exe_writable {
+                return exe_cfg.clone();
+            }
+            if !fb_cfg.exists() {
+                if let Some(parent) = fb_cfg.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::copy(exe_cfg, fb_cfg);
+            }
+            if fb_cfg.is_file() {
+                return fb_cfg.clone();
+            }
+            return exe_cfg.clone();
+        }
+    }
+    // A config already living in the per-user directory stays there even if
+    // the exe folder later becomes writable (avoid splitting into two files).
+    if let Some(fb) = &fb_cfg {
+        if fb.is_file() {
+            return fb.clone();
+        }
+    }
+    if let Some(exe) = &exe_cfg {
+        if exe_writable {
+            return exe.clone();
+        }
+    }
+    if let Some(fb) = &fb_cfg {
+        return fb.clone();
+    }
+    exe_cfg.unwrap_or_else(|| PathBuf::from(CONFIG_FILE_NAME))
+}
+
+impl AppStore {
+    /// Config file in use. Resolved once per process: a portable file beside
+    /// the exe when that folder is writable, otherwise the per-user data
+    /// directory (see [`resolve_config_path_with`]).
+    pub fn config_path() -> PathBuf {
+        static RESOLVED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        RESOLVED
+            .get_or_init(|| {
+                let exe_dir = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| exe.parent().map(Path::to_path_buf));
+                let fallback = user_config_dir();
+                resolve_config_path(exe_dir.as_deref(), fallback.as_deref())
+            })
+            .clone()
     }
 
     /// Next unused preset id (max + 1).
@@ -1270,5 +1555,207 @@ mod tests {
         assert_eq!(cfg.local_url(), "http://127.0.0.1:9123");
         cfg.host = "192.168.1.20".into();
         assert_eq!(cfg.local_url(), "http://192.168.1.20:9123");
+    }
+
+    #[test]
+    fn command_preview_masks_api_keys() {
+        let mut cfg = BasaltConfig::default_generic();
+        cfg.api_key = "sk-configured-secret".into();
+        cfg.extra_args = "--foo --api-key sk-inline-secret --api-key=sk-eq-secret".into();
+        let preview = cfg.build_command_preview();
+        for secret in ["sk-configured-secret", "sk-inline-secret", "sk-eq-secret"] {
+            assert!(
+                !preview.contains(secret),
+                "preview leaked {secret}: {preview}"
+            );
+        }
+        assert!(
+            preview.contains("--api-key ****"),
+            "masked flag should stay readable: {preview}"
+        );
+        assert!(preview.contains("--api-key=****"), "{preview}");
+        // The real command line is untouched (runner uses build_args directly).
+        let args = cfg.build_args();
+        assert!(has_flag_value(&args, "--api-key", "sk-configured-secret"));
+        assert!(args.iter().any(|a| a == "sk-inline-secret"));
+    }
+
+    #[test]
+    fn export_bat_quotes_metacharacters_and_percent() {
+        let mut cfg = BasaltConfig::default_generic();
+        cfg.basalt_dir = r"C:\Tools & Stuff\100% (x86)".into();
+        cfg.model_path = r"D:\Models\deep & fast %v2%.basalt".into();
+        cfg.api_key = "k&ey%1".into();
+        cfg.extra_args = r#"--prompt "say \"hi\"" --flag a&b"#.into();
+        let bat = cfg.export_bat();
+
+        assert!(bat.contains("setlocal DisableDelayedExpansion"));
+        assert!(
+            bat.contains(r#"set "BASALT_DIR=C:\Tools & Stuff\100%% (x86)""#),
+            "{bat}"
+        );
+        assert!(
+            bat.contains(r#"set "MODEL=D:\Models\deep & fast %%v2%%.basalt""#),
+            "{bat}"
+        );
+        assert!(bat.contains(r#"set "API_KEY=k&ey%%1""#), "{bat}");
+        assert!(bat.contains(r#""%MODEL%""#), "{bat}");
+        assert!(bat.contains(r#""%API_KEY%""#), "{bat}");
+        assert!(bat.contains(r#""say \"hi\"""#), "{bat}");
+        assert!(bat.contains(r#""a&b""#), "{bat}");
+        // The raw `%v2%` must never reach the batch file unescaped.
+        assert!(!bat.contains(" %v2%"));
+    }
+
+    #[test]
+    fn bat_set_value_drops_quotes_and_doubles_percent() {
+        assert_eq!(bat_set_value(r#"a"b%c"#), "ab%%c");
+    }
+
+    #[test]
+    fn preset_export_strips_api_keys() {
+        let mut cfg = BasaltConfig::default_generic();
+        cfg.model_path = r"D:\Models\my model.basalt".into();
+        cfg.api_key = "sk-preset-secret".into();
+        cfg.api_key_file = r"C:\Users\me\key.txt".into();
+        cfg.extra_args =
+            r#"--foo --api-key sk-inline --api-key=sk-eq "a b" --api-key sk-tail --bar"#.into();
+        let profiles = vec![SavedProfile {
+            id: 7,
+            name: "Mine".into(),
+            config: cfg.clone(),
+        }];
+
+        let exported = presets_without_secrets(&profiles);
+        let json = serde_json::to_string(&exported).unwrap();
+        for secret in [
+            "sk-preset-secret",
+            "sk-inline",
+            "sk-eq",
+            "sk-tail",
+            "key.txt",
+        ] {
+            assert!(!json.contains(secret), "export leaked {secret}: {json}");
+        }
+        assert_eq!(exported[0].config.api_key, "");
+        assert_eq!(exported[0].config.api_key_file, "");
+        assert_eq!(
+            exported[0].config.extra_args, r#"--foo "a b" --bar"#,
+            "other extra args must survive re-quoting"
+        );
+        assert_eq!(exported[0].id, 7);
+        // The in-memory presets are untouched (only the clone was scrubbed).
+        assert_eq!(profiles[0].config.api_key, "sk-preset-secret");
+        assert_eq!(profiles[0].config.extra_args, cfg.extra_args);
+    }
+
+    #[test]
+    fn cli_quote_roundtrips_through_split() {
+        for token in [
+            "plain",
+            "with space",
+            r#"say "hi""#,
+            r"C:\Program Files\Basalt\",
+            "a&b|c",
+            "100%",
+        ] {
+            let joined = crt_quote_token(token);
+            assert_eq!(
+                split_cli_tokens(&joined),
+                vec![token.to_string()],
+                "round-trip failed for {token:?} (quoted as {joined:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn split_cli_tokens_handles_backslash_escaped_quotes() {
+        assert_eq!(
+            split_cli_tokens(r#"--prompt "say \"hi\"" --x"#),
+            vec![
+                "--prompt".to_string(),
+                r#"say "hi""#.to_string(),
+                "--x".to_string()
+            ]
+        );
+        // A trailing backslash inside quotes and Windows paths survive intact.
+        assert_eq!(
+            split_cli_tokens(r#"--dir C:\Models\ --x "C:\My Dir\\""#),
+            vec![
+                "--dir".to_string(),
+                r"C:\Models\".to_string(),
+                "--x".to_string(),
+                r"C:\My Dir\".to_string()
+            ]
+        );
+        assert_eq!(
+            split_cli_tokens(r#"--x \"quoted\""#),
+            vec!["--x", r#""quoted""#]
+        );
+        assert!(split_cli_tokens("   ").is_empty());
+        assert_eq!(split_cli_tokens(r#"--x """#), vec!["--x", ""]);
+    }
+
+    #[test]
+    fn config_resolution_prefers_exe_dir_when_writable() {
+        let exe_dir = test_dir("resolve-exe");
+        let fb_dir = test_dir("resolve-user");
+        assert_eq!(
+            resolve_config_path_with(Some(&exe_dir), Some(&fb_dir), true),
+            exe_dir.join(CONFIG_FILE_NAME)
+        );
+        // Real probe on a writable temp dir agrees.
+        assert_eq!(
+            resolve_config_path(Some(&exe_dir), Some(&fb_dir)),
+            exe_dir.join(CONFIG_FILE_NAME)
+        );
+        // A config already in the user dir is not abandoned if the exe dir
+        // later becomes writable.
+        fs::write(fb_dir.join(CONFIG_FILE_NAME), "{}").unwrap();
+        assert_eq!(
+            resolve_config_path_with(Some(&exe_dir), Some(&fb_dir), true),
+            fb_dir.join(CONFIG_FILE_NAME)
+        );
+        fs::remove_dir_all(&exe_dir).ok();
+        fs::remove_dir_all(&fb_dir).ok();
+    }
+
+    #[test]
+    fn config_resolution_migrates_portable_file_when_exe_dir_read_only() {
+        let exe_dir = test_dir("resolve-ro-exe");
+        let fb_parent = test_dir("resolve-ro-user");
+        let fb_dir = fb_parent.join("Basalt Studio");
+        let portable = exe_dir.join(CONFIG_FILE_NAME);
+        fs::write(&portable, "{\"portable\":true}").unwrap();
+
+        let chosen = resolve_config_path_with(Some(&exe_dir), Some(&fb_dir), false);
+        assert_eq!(chosen, fb_dir.join(CONFIG_FILE_NAME));
+        assert_eq!(
+            fs::read_to_string(&chosen).unwrap(),
+            "{\"portable\":true}",
+            "existing portable settings must be copied to the user dir"
+        );
+
+        // Once the user dir has a config it is preferred over the read-only
+        // portable file (so later saves are not shadowed by the old file).
+        fs::write(&chosen, "{\"edited\":true}").unwrap();
+        assert_eq!(
+            resolve_config_path_with(Some(&exe_dir), Some(&fb_dir), false),
+            chosen
+        );
+        assert_eq!(fs::read_to_string(&chosen).unwrap(), "{\"edited\":true}");
+
+        // No fallback available: still read the portable file.
+        assert_eq!(
+            resolve_config_path_with(Some(&exe_dir), None, false),
+            portable
+        );
+        assert_eq!(
+            resolve_config_path_with(None, None, false),
+            PathBuf::from(CONFIG_FILE_NAME)
+        );
+
+        fs::remove_dir_all(&exe_dir).ok();
+        fs::remove_dir_all(&fb_parent).ok();
     }
 }

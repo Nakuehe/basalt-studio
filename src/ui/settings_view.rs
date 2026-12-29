@@ -126,11 +126,13 @@ impl BasaltStudioApp {
         card(ui, "Keyboard Shortcuts", None, |ui| {
             let rows: &[(&str, &str)] = &[
                 ("Ctrl + S", "Save configuration"),
-                ("Ctrl + 1…9, 0", "Jump between tabs"),
-                ("Enter", "Send chat message (composer focused)"),
+                (
+                    "1 … 9, 0",
+                    "Jump between tabs (no modifier, when no field is focused)",
+                ),
+                ("Enter", "Send chat message / confirm dialog"),
                 ("Shift + Enter", "New line in the composer"),
-                ("Escape", "Stop streaming / close dialog"),
-                ("Ctrl + Enter", "Send chat message"),
+                ("Escape", "Stop streaming / cancel dialog"),
             ];
             for (k, v) in rows {
                 ui.horizontal(|ui| {

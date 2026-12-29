@@ -1,9 +1,29 @@
 //! Console logs tab: timestamps, level filter, export.
 
-use crate::runner::LogLevel;
+use crate::runner::{LogEntry, LogLevel};
 use crate::ui::widgets::{self as w};
 use crate::{theme, BasaltStudioApp};
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke};
+
+/// Indices of the log entries that pass the level and text filters. The text
+/// check uses the lowercase copy cached on each entry, so filtering a full
+/// backlog costs no allocations per frame.
+fn visible_log_indices(logs: &[LogEntry], filter_lower: &str, level: &str) -> Vec<usize> {
+    let passes_level = |lv: LogLevel| match level {
+        "info" => lv == LogLevel::Info,
+        "warn" => lv == LogLevel::Warn,
+        "error" => lv == LogLevel::Error,
+        "studio" => lv == LogLevel::Studio,
+        _ => true,
+    };
+    logs.iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            passes_level(e.level) && (filter_lower.is_empty() || e.lower.contains(filter_lower))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
 
 impl BasaltStudioApp {
     pub(crate) fn ui_logs(&mut self, ui: &mut egui::Ui) {
@@ -78,14 +98,9 @@ impl BasaltStudioApp {
         ui.add_space(8.0);
 
         let filter = self.log_filter.to_lowercase();
-        let level_filter = self.log_level.clone();
-        let passes_level = |lv: LogLevel| match level_filter.as_str() {
-            "info" => lv == LogLevel::Info,
-            "warn" => lv == LogLevel::Warn,
-            "error" => lv == LogLevel::Error,
-            "studio" => lv == LogLevel::Studio,
-            _ => true,
-        };
+        let visible = visible_log_indices(&self.logs, &filter, &self.log_level);
+        let logs = &self.logs;
+        let auto_scroll = self.log_auto_scroll;
 
         Frame::NONE
             .fill(theme::BG_INPUT)
@@ -94,51 +109,57 @@ impl BasaltStudioApp {
             .inner_margin(Margin::same(10))
             .show(ui, |ui| {
                 let height = (ui.available_height() - 10.0).max(320.0);
+                // Virtualized: only the rows in view are laid out and painted,
+                // so a 4000-line backlog no longer builds thousands of widgets
+                // (and shapes) on every frame.
+                let row_height = 18.0;
                 ScrollArea::vertical()
+                    .id_salt("console_logs")
                     .max_height(height)
-                    .stick_to_bottom(self.log_auto_scroll)
+                    .stick_to_bottom(auto_scroll)
                     .auto_shrink([false; 2])
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        for entry in &self.logs {
-                            if !passes_level(entry.level) {
-                                continue;
-                            }
-                            if !filter.is_empty() && !entry.text.to_lowercase().contains(&filter) {
-                                continue;
-                            }
+                    .show_rows(ui, row_height, visible.len(), |ui, row_range| {
+                        for row in row_range {
+                            let entry = &logs[visible[row]];
                             let (color, tag) = match entry.level {
                                 LogLevel::Error => (theme::RED, "ERR"),
                                 LogLevel::Warn => (theme::AMBER, "WRN"),
                                 LogLevel::Studio => (theme::ACCENT_HOVER, "STD"),
                                 LogLevel::Info => (theme::TEXT_SECONDARY, "INF"),
                             };
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.label(
-                                    RichText::new(if entry.time.is_empty() {
-                                        "--------"
-                                    } else {
-                                        &entry.time
-                                    })
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(theme::TEXT_MUTED),
-                                );
-                                ui.label(
-                                    RichText::new(tag)
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), row_height),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.label(
+                                        RichText::new(if entry.time.is_empty() {
+                                            "--------"
+                                        } else {
+                                            &entry.time
+                                        })
                                         .monospace()
-                                        .size(10.5)
-                                        .strong()
-                                        .color(color),
-                                );
-                                ui.label(
-                                    RichText::new(&entry.text)
-                                        .monospace()
-                                        .size(11.5)
-                                        .color(color),
-                                );
-                            });
+                                        .size(11.0)
+                                        .color(theme::TEXT_MUTED),
+                                    );
+                                    ui.label(
+                                        RichText::new(tag)
+                                            .monospace()
+                                            .size(10.5)
+                                            .strong()
+                                            .color(color),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&entry.text)
+                                                .monospace()
+                                                .size(11.5)
+                                                .color(color),
+                                        )
+                                        .extend(),
+                                    );
+                                },
+                            );
                         }
                     });
             });
@@ -166,5 +187,35 @@ impl BasaltStudioApp {
                 Err(e) => self.toast_error(format!("Export failed: {e}")),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(level: LogLevel, text: &str) -> LogEntry {
+        LogEntry {
+            time: "12:00:00".into(),
+            level,
+            lower: text.to_lowercase(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn visible_log_indices_filter_by_level_and_case_insensitive_text() {
+        let logs = vec![
+            entry(LogLevel::Info, "Server Listening on 8080"),
+            entry(LogLevel::Warn, "Slow prefill"),
+            entry(LogLevel::Error, "CUDA out of memory"),
+            entry(LogLevel::Studio, "[Basalt Studio] Starting server"),
+        ];
+        assert_eq!(visible_log_indices(&logs, "", "all"), vec![0, 1, 2, 3]);
+        assert_eq!(visible_log_indices(&logs, "server", "all"), vec![0, 3]);
+        assert_eq!(visible_log_indices(&logs, "server", "studio"), vec![3]);
+        // The caller lowercases the filter once per frame.
+        assert_eq!(visible_log_indices(&logs, "memory", "error"), vec![2]);
+        assert!(visible_log_indices(&logs, "nope", "all").is_empty());
     }
 }

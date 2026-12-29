@@ -517,8 +517,20 @@ mod tests {
         };
         let far_widget = Rect::from_center_size(Pos2::new(400.0, 300.0), Vec2::splat(40.0));
         assert!(
-            press_reaches(far_widget, &[toast], Pos2::new(400.0, 300.0)),
+            press_reaches(
+                far_widget,
+                std::slice::from_ref(&toast),
+                Pos2::new(400.0, 300.0)
+            ),
             "a showing toast blocked a click far from the toast zone"
+        );
+
+        // Case 3: even directly under the toast (bottom-right zone), the click
+        // must reach the widget below — the toast layer is passive.
+        let under_toast = Rect::from_center_size(Pos2::new(1000.0, 720.0), Vec2::splat(40.0));
+        assert!(
+            press_reaches(under_toast, &[toast], Pos2::new(1000.0, 720.0)),
+            "a showing toast swallowed a click on the widget underneath it"
         );
     }
 

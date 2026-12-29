@@ -35,7 +35,7 @@
 ### Console & process
 - Timestamped, level-tagged logs (STD/INF/WRN/ERR) with text + level filters, auto-scroll, copy and `.log` export.
 - Restart with automatic pending start (waits for the process to die and the port to free), uptime tracking, pulsing status pill in the header.
-- Debounced auto-save or manual Ctrl+S; UI scale 0.8–1.6×; keyboard shortcuts (Ctrl+1…9/0 for tabs).
+- Debounced auto-save or manual Ctrl+S; UI scale 0.8–1.6×; number-key shortcuts (1…9, 0) to jump between tabs.
 
 ## Building from Source
 
@@ -78,17 +78,17 @@ Binaries you build yourself carry no quarantine attribute, so Gatekeeper runs th
 5. Open the **Chat** tab to talk to the running server — streaming replies, folded thinking, image attachments.
 6. For image input, set **Server & API → Vision** mode (`dynamic` for in-engine encoding, `cpu` or a GPU number for a sidecar) and allow your image sources (`--image-url-host` / `--image-dir`).
 
-All settings are saved locally in `basalt_studio_config.json` next to `basalt-studio.exe` (ignored by git).
+All settings are saved locally in `basalt_studio_config.json` next to `basalt-studio.exe` when that folder is writable. If it is read-only (for example under `Program Files`), the file lives in `%APPDATA%\Basalt Studio\` on Windows (or `$XDG_CONFIG_HOME/basalt-studio/`, defaulting to `~/.config/basalt-studio/`, elsewhere); an existing portable file is copied there once so no settings are lost. The **Settings** tab always shows the file in use.
 
 ## Keyboard shortcuts
 
 | Keys | Action |
 |---|---|
 | Ctrl+S | Save configuration |
-| Ctrl+1…9, 0 | Jump between tabs |
-| Enter / Ctrl+Enter | Send chat message |
+| 1…9, 0 | Jump between sidebar tabs (no modifier; ignored while a text field has focus or a dialog is open) |
+| Enter | Send chat message / confirm dialog |
 | Shift+Enter | New line in the composer |
-| Escape | Stop streaming / close dialog |
+| Escape | Stop streaming / cancel dialog |
 
 ## License
 

@@ -2,15 +2,15 @@
 //! mirroring basalt-desktop's chat: streaming replies, folded thinking,
 //! edit & resend, regenerate, stop with Escape, image attachments.
 
-use crate::chat_client::{self, ApiMessage, ChatEvent, ChatRequest, Usage};
+use crate::chat_client::{self, ApiMessage, ChatCancel, ChatEvent, ChatRequest, Usage};
 use crate::config::BasaltConfig;
 use crate::runner::ServerState;
 use crate::ui::widgets::{self as w, card};
 use crate::{theme, BasaltStudioApp};
+use egui::text::LayoutJob;
 use egui::{
     Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Vec2,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::Instant;
@@ -46,7 +46,9 @@ pub struct ChatState {
     pub messages: Vec<ChatMessage>,
     pub input: String,
     pub streaming: bool,
-    pub cancel: Arc<AtomicBool>,
+    /// Set while a reply is streaming; cancelling also shuts down the worker's
+    /// HTTP agent so a read blocked on the socket returns at once.
+    pub cancel: Option<ChatCancel>,
     pub rx: Option<Receiver<ChatEvent>>,
     pub models_rx: Option<Receiver<ChatEvent>>,
     pub started: Option<Instant>,
@@ -68,6 +70,8 @@ pub struct ChatState {
     pub show_thinking: bool,
     pub pending_images: Vec<(String, String)>, // (file name, data url)
     pub follow: bool,
+    /// Parsed inline-markdown layout jobs, keyed by style and line text.
+    md_cache: MarkdownCache,
 }
 
 impl Default for ChatState {
@@ -76,7 +80,7 @@ impl Default for ChatState {
             messages: Vec::new(),
             input: String::new(),
             streaming: false,
-            cancel: Arc::new(AtomicBool::new(false)),
+            cancel: None,
             rx: None,
             models_rx: None,
             started: None,
@@ -95,6 +99,7 @@ impl Default for ChatState {
             show_thinking: true,
             pending_images: Vec::new(),
             follow: true,
+            md_cache: MarkdownCache::default(),
         }
     }
 }
@@ -116,20 +121,16 @@ impl ChatState {
     }
 
     /// Keep model-list state in sync with the engine lifecycle:
+    /// - a different model file drops the cached list and selection;
     /// - a new engine run re-arms the one-shot automatic fetch and clears a
-    ///   previous error (so a failed/slow first run gets retried on restart);
-    /// - a different model file drops the cached list and selection.
+    ///   previous error (so a failed/slow run gets retried on restart, and a
+    ///   changed alias is picked up even though the list was cached).
     pub fn sync_engine(&mut self, run_id: u64, model_path: &str) {
         let path = model_path.trim();
         if path != self.models_model_path {
             self.models_model_path = path.to_string();
-            self.models.clear();
-            self.selected_model.clear();
-            self.models_error = None;
-            self.models_auto_run = 0;
-            self.models_seen_run = 0;
-            self.models_loading = false;
-            self.models_rx = None;
+            self.reset_models();
+            self.models_seen_run = run_id;
         }
         if run_id != self.models_seen_run {
             self.models_seen_run = run_id;
@@ -138,13 +139,25 @@ impl ChatState {
         }
     }
 
-    /// True while the engine is Running and the list for this run should be
-    /// fetched once. Never re-fires after an error or an empty answer until the
-    /// run or model changes (or the user hits Refresh).
+    /// Drop the cached `/v1/models` list and the selected model id. A model id
+    /// served by the previous model file must never be sent to the new one.
+    pub fn reset_models(&mut self) {
+        self.models.clear();
+        self.selected_model.clear();
+        self.models_error = None;
+        self.models_loading = false;
+        self.models_rx = None;
+        self.models_auto_run = 0;
+    }
+
+    /// True while the engine is Running and the list should be fetched once
+    /// for this run. Never re-fires after an error or an empty answer until
+    /// the run or model changes (or the user hits Refresh). A list cached from
+    /// a previous run is refreshed in the background; `poll` keeps the current
+    /// selection when the server still offers it.
     pub fn wants_auto_models(&self, running: bool, run_id: u64) -> bool {
         running
             && !self.models_loading
-            && self.models.is_empty()
             && self.models_error.is_none()
             && self.models_auto_run != run_id
     }
@@ -202,7 +215,15 @@ impl ChatState {
         self.begin_stream(cfg);
     }
 
-    /// Truncate from `idx` (a user message) and put its text back in the composer.
+    /// Drop the whole conversation and the parsed-markdown cache behind it.
+    /// Callers stop any in-flight reply first.
+    pub fn clear_history(&mut self) {
+        self.messages.clear();
+        self.md_cache = MarkdownCache::default();
+    }
+
+    /// Truncate from `idx` (a user message) and put its text and attached
+    /// images back in the composer so resending keeps the attachments.
     pub fn edit_and_resend(&mut self, idx: usize) {
         if self.streaming {
             return;
@@ -211,8 +232,15 @@ impl ChatState {
             return;
         }
         let text = self.messages[idx].content.clone();
+        let restored: Vec<(String, String)> = self.messages[idx]
+            .image_names
+            .iter()
+            .cloned()
+            .zip(self.messages[idx].images.iter().cloned())
+            .collect();
         self.messages.truncate(idx);
         self.input = text;
+        self.pending_images.extend(restored);
     }
 
     fn begin_stream(&mut self, cfg: &BasaltConfig) {
@@ -249,18 +277,21 @@ impl ChatState {
         });
         let (tx, rx) = channel();
         self.rx = Some(rx);
-        self.cancel = Arc::new(AtomicBool::new(false));
-        chat_client::spawn_chat(req, tx, Arc::clone(&self.cancel));
+        self.cancel = Some(chat_client::spawn_chat(req, tx));
         self.streaming = true;
         self.started = Some(Instant::now());
         self.stats = ChatStats::default();
     }
 
     pub fn stop(&mut self) {
-        self.cancel.store(true, Ordering::SeqCst);
-        // Sever the stream so the UI recovers at once even on a stalled socket:
-        // dropping the receiver kills the worker on its next send, and late
-        // events are discarded instead of landing in a newer reply.
+        // Cancel flags the worker *and* shuts down its HTTP agent, waking a
+        // read blocked on the socket (e.g. during a long prefill) so the
+        // connection closes right away. The UI recovers immediately either
+        // way: the receiver is dropped, so late events are discarded instead
+        // of landing in a newer reply.
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
         self.rx = None;
         self.streaming = false;
     }
@@ -369,6 +400,9 @@ impl ChatState {
             }
             if keep && self.streaming {
                 self.rx = Some(rx);
+            } else {
+                // Done / Error / disconnected: release the cancel handle too.
+                self.cancel = None;
             }
         }
     }
@@ -674,10 +708,12 @@ impl BasaltStudioApp {
         // ---- messages ----
         let composer_reserve = 120.0;
         let available = (ui.available_height() - composer_reserve).max(140.0);
-        let stick = self.chat.follow || self.chat.streaming;
+        // `follow` is the single source of truth for sticking to the tail.
+        // Scrolling up pauses it (also while a reply is streaming); scrolling
+        // back to the bottom resumes it.
         let scroll_out = ScrollArea::vertical()
             .max_height(available)
-            .stick_to_bottom(stick)
+            .stick_to_bottom(self.chat.follow)
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -691,23 +727,49 @@ impl BasaltStudioApp {
                         );
                     });
                 }
+                // Borrow the messages in place: cloning every message (with its
+                // whole answer text and base64 images) each frame was O(chat
+                // size) per frame. One-shot actions are applied after the loop.
+                // Parsed inline-markdown jobs are cached per line; only the
+                // in-flight reply (whose tail changes every delta) bypasses it.
                 let n = self.chat.messages.len();
+                let show_thinking = self.chat.show_thinking;
+                let streaming = self.chat.streaming;
+                let mut action: Option<ChatMsgAction> = None;
                 for i in 0..n {
-                    // clear images: rendering uses image_names only; cloning the
-                    // base64 data URLs (~27 MB per 20 MB image) every frame is pure waste
-                    let mut msg = self.chat.messages[i].clone();
-                    msg.images.clear();
-                    self.render_chat_message(ui, &msg, i, i + 1 == n, &cfg);
+                    let is_last = i + 1 == n;
+                    render_chat_message(
+                        ui,
+                        &self.chat.messages[i],
+                        i,
+                        is_last,
+                        show_thinking,
+                        streaming,
+                        !(is_last && streaming),
+                        &mut self.chat.md_cache,
+                        &mut action,
+                    );
                     ui.add_space(8.0);
                 }
+                action
             });
         // keep following the tail while the view is scrolled to the bottom
         let at_bottom = scroll_out.state.clamped_offset().y + scroll_out.inner_rect.height()
             >= scroll_out.content_size.y - 40.0;
-        if at_bottom {
-            self.chat.follow = true;
-        } else if !self.chat.streaming {
-            self.chat.follow = false;
+        self.chat.follow = at_bottom;
+        match scroll_out.inner {
+            Some(ChatMsgAction::EditAndResend(idx)) => self.chat.edit_and_resend(idx),
+            Some(ChatMsgAction::ToggleThinking(idx, open)) => {
+                if let Some(m) = self.chat.messages.get_mut(idx) {
+                    m.thinking_open = open;
+                }
+            }
+            Some(ChatMsgAction::Regenerate) => {
+                self.chat.regenerate(&cfg);
+                self.chat.follow = true;
+            }
+            Some(ChatMsgAction::Copied) => self.toast("Reply copied."),
+            None => {}
         }
 
         // ---- composer ----
@@ -839,178 +901,6 @@ impl BasaltStudioApp {
             });
     }
 
-    fn render_chat_message(
-        &mut self,
-        ui: &mut egui::Ui,
-        msg: &ChatMessage,
-        idx: usize,
-        is_last: bool,
-        cfg: &BasaltConfig,
-    ) {
-        match msg.role {
-            Role::User => {
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    let max_w = (ui.available_width() * 0.82).max(160.0);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(max_w, 0.0),
-                        Layout::top_down(Align::Max),
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                // edit & resend (dim until hovered)
-                                let edit_resp = w::icon_button(
-                                    ui,
-                                    egui_phosphor::regular::PENCIL_SIMPLE,
-                                    "Edit & resend",
-                                );
-                                if edit_resp.clicked() {
-                                    self.chat.edit_and_resend(idx);
-                                }
-                                Frame::NONE
-                                    .fill(theme::ACCENT.gamma_multiply(0.13))
-                                    .stroke(Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.4)))
-                                    .corner_radius(CornerRadius::same(10))
-                                    .inner_margin(Margin::symmetric(12, 8))
-                                    .show(ui, |ui| {
-                                        ui.set_max_width(max_w - 46.0);
-                                        for name in &msg.image_names {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "{} {}",
-                                                    egui_phosphor::regular::IMAGE,
-                                                    name
-                                                ))
-                                                .size(11.0)
-                                                .color(theme::BLUE),
-                                            );
-                                        }
-                                        if !msg.content.is_empty() {
-                                            render_markdown(ui, &msg.content);
-                                        }
-                                    });
-                            });
-                        },
-                    );
-                });
-            }
-            Role::Assistant => {
-                let failed = msg.failed;
-                Frame::NONE
-                    .fill(if failed {
-                        theme::RED.gamma_multiply(0.07)
-                    } else {
-                        theme::BG_CARD
-                    })
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if failed {
-                            theme::RED.gamma_multiply(0.5)
-                        } else {
-                            theme::BORDER_SOFT
-                        },
-                    ))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::symmetric(13, 10))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-
-                        // folded thinking block
-                        if !msg.reasoning.is_empty() && self.chat.show_thinking {
-                            let mut open = msg.thinking_open || (is_last && self.chat.streaming);
-                            let header = if is_last && self.chat.streaming {
-                                "Thinking…"
-                            } else {
-                                "Thought process"
-                            };
-                            let header_resp = Frame::NONE
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(Margin::symmetric(4, 2))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        ui.label(
-                                            RichText::new(if open {
-                                                egui_phosphor::regular::CARET_DOWN
-                                            } else {
-                                                egui_phosphor::regular::CARET_RIGHT
-                                            })
-                                            .size(12.0)
-                                            .color(theme::TEXT_MUTED),
-                                        );
-                                        ui.label(
-                                            RichText::new(header)
-                                                .size(11.5)
-                                                .italics()
-                                                .color(theme::TEXT_MUTED),
-                                        );
-                                    });
-                                })
-                                .response
-                                .interact(egui::Sense::click());
-                            if header_resp.clicked() {
-                                open = !open;
-                            }
-                            if let Some(mem) = self.chat.messages.get_mut(idx) {
-                                mem.thinking_open = open;
-                            }
-                            if open {
-                                Frame::NONE
-                                    .fill(theme::BG_INPUT)
-                                    .corner_radius(CornerRadius::same(7))
-                                    .inner_margin(Margin::symmetric(10, 7))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.label(
-                                            RichText::new(&msg.reasoning)
-                                                .size(11.5)
-                                                .italics()
-                                                .color(theme::TEXT_MUTED),
-                                        );
-                                    });
-                                ui.add_space(6.0);
-                            }
-                        }
-
-                        if msg.content.is_empty() && is_last && self.chat.streaming {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(
-                                    RichText::new("Waiting for the model…")
-                                        .size(12.0)
-                                        .color(theme::TEXT_MUTED),
-                                );
-                            });
-                        } else {
-                            render_markdown(ui, &msg.content);
-                        }
-
-                        // footer tools on the last assistant message
-                        if is_last && !self.chat.streaming && !msg.content.is_empty() {
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy reply")
-                                    .clicked()
-                                {
-                                    ui.ctx().copy_text(msg.content.clone());
-                                    self.toast("Reply copied.");
-                                }
-                                if w::icon_button(
-                                    ui,
-                                    egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE,
-                                    "Regenerate",
-                                )
-                                .clicked()
-                                {
-                                    self.chat.regenerate(cfg);
-                                }
-                            });
-                        }
-                    });
-            }
-        }
-    }
-
     fn attach_image(&mut self) {
         let picked = rfd::FileDialog::new()
             .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
@@ -1056,10 +946,253 @@ impl BasaltStudioApp {
 }
 
 // ---------------------------------------------------------------------------
+// Message rows
+// ---------------------------------------------------------------------------
+
+/// One-shot action emitted by a message row. Applied after the scroll area
+/// closes, so rows can borrow `messages` in place instead of cloning them.
+enum ChatMsgAction {
+    EditAndResend(usize),
+    ToggleThinking(usize, bool),
+    Regenerate,
+    Copied,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_chat_message(
+    ui: &mut egui::Ui,
+    msg: &ChatMessage,
+    idx: usize,
+    is_last: bool,
+    show_thinking: bool,
+    streaming: bool,
+    cacheable: bool,
+    md_cache: &mut MarkdownCache,
+    action: &mut Option<ChatMsgAction>,
+) {
+    match msg.role {
+        Role::User => {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                let max_w = (ui.available_width() * 0.82).max(160.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(max_w, 0.0),
+                    Layout::top_down(Align::Max),
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            // Edit & resend is disabled while a reply streams:
+                            // `edit_and_resend` refuses mid-stream, and a dimmed
+                            // button shows that instead of silently dropping clicks.
+                            let edit_resp = ui
+                                .add_enabled_ui(!streaming, |ui| {
+                                    w::icon_button(
+                                        ui,
+                                        egui_phosphor::regular::PENCIL_SIMPLE,
+                                        "Edit & resend",
+                                    )
+                                })
+                                .inner
+                                .on_disabled_hover_text("Stop the reply before editing");
+                            if edit_resp.clicked() {
+                                *action = Some(ChatMsgAction::EditAndResend(idx));
+                            }
+                            Frame::NONE
+                                .fill(theme::ACCENT.gamma_multiply(0.13))
+                                .stroke(Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.4)))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.set_max_width(max_w - 46.0);
+                                    for name in &msg.image_names {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} {}",
+                                                egui_phosphor::regular::IMAGE,
+                                                name
+                                            ))
+                                            .size(11.0)
+                                            .color(theme::BLUE),
+                                        );
+                                    }
+                                    if !msg.content.is_empty() {
+                                        render_markdown(ui, &msg.content, md_cache, cacheable);
+                                    }
+                                });
+                        });
+                    },
+                );
+            });
+        }
+        Role::Assistant => {
+            let failed = msg.failed;
+            Frame::NONE
+                .fill(if failed {
+                    theme::RED.gamma_multiply(0.07)
+                } else {
+                    theme::BG_CARD
+                })
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if failed {
+                        theme::RED.gamma_multiply(0.5)
+                    } else {
+                        theme::BORDER_SOFT
+                    },
+                ))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(13, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+
+                    // folded thinking block
+                    if !msg.reasoning.is_empty() && show_thinking {
+                        let mut open = msg.thinking_open || (is_last && streaming);
+                        let header = if is_last && streaming {
+                            "Thinking…"
+                        } else {
+                            "Thought process"
+                        };
+                        let header_resp = Frame::NONE
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(4, 2))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.label(
+                                        RichText::new(if open {
+                                            egui_phosphor::regular::CARET_DOWN
+                                        } else {
+                                            egui_phosphor::regular::CARET_RIGHT
+                                        })
+                                        .size(12.0)
+                                        .color(theme::TEXT_MUTED),
+                                    );
+                                    ui.label(
+                                        RichText::new(header)
+                                            .size(11.5)
+                                            .italics()
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                });
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if header_resp.clicked() {
+                            open = !open;
+                        }
+                        // While the last reply streams its reasoning is forced
+                        // open; the state is persisted through the action.
+                        if open != msg.thinking_open {
+                            *action = Some(ChatMsgAction::ToggleThinking(idx, open));
+                        }
+                        if open {
+                            Frame::NONE
+                                .fill(theme::BG_INPUT)
+                                .corner_radius(CornerRadius::same(7))
+                                .inner_margin(Margin::symmetric(10, 7))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(
+                                        RichText::new(&msg.reasoning)
+                                            .size(11.5)
+                                            .italics()
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                });
+                            ui.add_space(6.0);
+                        }
+                    }
+
+                    if msg.content.is_empty() && is_last && streaming {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("Waiting for the model…")
+                                    .size(12.0)
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        });
+                    } else {
+                        render_markdown(ui, &msg.content, md_cache, cacheable);
+                    }
+
+                    // footer tools on the last assistant message
+                    if is_last && !streaming && !msg.content.is_empty() {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            if w::icon_button(ui, egui_phosphor::regular::COPY, "Copy reply")
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(msg.content.clone());
+                                *action = Some(ChatMsgAction::Copied);
+                            }
+                            if w::icon_button(
+                                ui,
+                                egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE,
+                                "Regenerate",
+                            )
+                            .clicked()
+                            {
+                                *action = Some(ChatMsgAction::Regenerate);
+                            }
+                        });
+                    }
+                });
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Markdown-lite renderer (code fences, headings, bullets, inline bold/code)
 // ---------------------------------------------------------------------------
 
-fn render_markdown(ui: &mut egui::Ui, text: &str) {
+/// Per-line cache of parsed inline-markdown layout jobs. Finished messages
+/// never change, so parsing them again on every repaint was pure waste. The
+/// cache is bounded; a streaming tail bypasses it (its last line changes on
+/// every delta).
+#[derive(Default)]
+struct MarkdownCache {
+    /// style -> (line text -> parsed job)
+    buckets:
+        std::collections::HashMap<InlineStyle, std::collections::HashMap<String, Arc<LayoutJob>>>,
+    entries: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct InlineStyle {
+    color: Color32,
+    size_bits: u32,
+    strong: bool,
+}
+
+impl MarkdownCache {
+    const MAX_ENTRIES: usize = 4096;
+
+    fn job(&mut self, text: &str, color: Color32, size: f32, strong: bool) -> Arc<LayoutJob> {
+        let style = InlineStyle {
+            color,
+            size_bits: size.to_bits(),
+            strong,
+        };
+        if let Some(job) = self.buckets.get(&style).and_then(|b| b.get(text)) {
+            return Arc::clone(job);
+        }
+        if self.entries >= Self::MAX_ENTRIES {
+            self.buckets.clear();
+            self.entries = 0;
+        }
+        let job = Arc::new(inline_job(text, color, size, strong));
+        self.buckets
+            .entry(style)
+            .or_default()
+            .insert(text.to_owned(), Arc::clone(&job));
+        self.entries += 1;
+        job
+    }
+}
+
+fn render_markdown(ui: &mut egui::Ui, text: &str, cache: &mut MarkdownCache, cacheable: bool) {
     // even chunks are prose, odd chunks are fenced code (first line = language)
     for (i, chunk) in text.split("```").enumerate() {
         if i % 2 == 1 {
@@ -1068,12 +1201,29 @@ fn render_markdown(ui: &mut egui::Ui, text: &str) {
             let code = lines.next().unwrap_or(chunk).trim_end_matches('\n');
             code_block(ui, code, &lang);
         } else if !chunk.trim().is_empty() {
-            render_text_block(ui, chunk);
+            render_text_block(ui, chunk, cache, cacheable);
         }
     }
 }
 
-fn render_text_block(ui: &mut egui::Ui, text: &str) {
+fn inline_label(
+    ui: &mut egui::Ui,
+    cache: &mut MarkdownCache,
+    cacheable: bool,
+    text: &str,
+    color: Color32,
+    size: f32,
+    strong: bool,
+) {
+    let job = if cacheable {
+        cache.job(text, color, size, strong)
+    } else {
+        Arc::new(inline_job(text, color, size, strong))
+    };
+    ui.add(egui::Label::new(job).wrap());
+}
+
+fn render_text_block(ui: &mut egui::Ui, text: &str, cache: &mut MarkdownCache, cacheable: bool) {
     for line in text.lines() {
         let trimmed = line.trim_end();
         if trimmed.is_empty() {
@@ -1081,18 +1231,23 @@ fn render_text_block(ui: &mut egui::Ui, text: &str) {
             continue;
         }
         if let Some(h) = trimmed.strip_prefix("### ") {
-            ui.add(egui::Label::new(inline_job(h, theme::TEXT_PRIMARY, 14.0, true)).wrap());
+            inline_label(ui, cache, cacheable, h, theme::TEXT_PRIMARY, 14.0, true);
         } else if let Some(h) = trimmed.strip_prefix("## ") {
-            ui.add(egui::Label::new(inline_job(h, theme::TEXT_PRIMARY, 15.0, true)).wrap());
+            inline_label(ui, cache, cacheable, h, theme::TEXT_PRIMARY, 15.0, true);
         } else if let Some(h) = trimmed.strip_prefix("# ") {
-            ui.add(egui::Label::new(inline_job(h, theme::TEXT_PRIMARY, 16.5, true)).wrap());
+            inline_label(ui, cache, cacheable, h, theme::TEXT_PRIMARY, 16.5, true);
         } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
                 ui.label(RichText::new("•").color(theme::ACCENT));
-                ui.add(
-                    egui::Label::new(inline_job(&trimmed[2..], theme::TEXT_PRIMARY, 12.5, false))
-                        .wrap(),
+                inline_label(
+                    ui,
+                    cache,
+                    cacheable,
+                    &trimmed[2..],
+                    theme::TEXT_PRIMARY,
+                    12.5,
+                    false,
                 );
             });
         } else if let Some((num, rest)) = split_numbered(trimmed) {
@@ -1104,7 +1259,7 @@ fn render_text_block(ui: &mut egui::Ui, text: &str) {
                         .size(12.5)
                         .color(theme::TEXT_SECONDARY),
                 );
-                ui.add(egui::Label::new(inline_job(rest, theme::TEXT_PRIMARY, 12.5, false)).wrap());
+                inline_label(ui, cache, cacheable, rest, theme::TEXT_PRIMARY, 12.5, false);
             });
         } else if trimmed.starts_with("> ") {
             ui.horizontal(|ui| {
@@ -1112,18 +1267,26 @@ fn render_text_block(ui: &mut egui::Ui, text: &str) {
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(3.0, 16.0), egui::Sense::hover());
                 ui.painter()
                     .rect_filled(rect, CornerRadius::same(2), theme::ACCENT);
-                ui.add(
-                    egui::Label::new(inline_job(
-                        &trimmed[2..],
-                        theme::TEXT_SECONDARY,
-                        12.5,
-                        false,
-                    ))
-                    .wrap(),
+                inline_label(
+                    ui,
+                    cache,
+                    cacheable,
+                    &trimmed[2..],
+                    theme::TEXT_SECONDARY,
+                    12.5,
+                    false,
                 );
             });
         } else {
-            ui.add(egui::Label::new(inline_job(trimmed, theme::TEXT_PRIMARY, 12.5, false)).wrap());
+            inline_label(
+                ui,
+                cache,
+                cacheable,
+                trimmed,
+                theme::TEXT_PRIMARY,
+                12.5,
+                false,
+            );
         }
     }
 }
@@ -1300,8 +1463,8 @@ mod tests {
         };
         let (tx, rx) = std::sync::mpsc::channel::<ChatEvent>();
         s.rx = Some(rx);
-        s.cancel = Arc::new(AtomicBool::new(false));
-        let cancel = Arc::clone(&s.cancel);
+        let cancel = chat_client::test_cancel();
+        s.cancel = Some(cancel.clone());
 
         s.stop();
 
@@ -1310,9 +1473,29 @@ mod tests {
             "composer must return to send mode immediately"
         );
         assert!(s.rx.is_none(), "late stream events must be discarded");
-        assert!(cancel.load(Ordering::SeqCst));
+        assert!(s.cancel.is_none(), "cancel handle must be released");
+        assert!(cancel.is_cancelled());
         // the worker's sender is dead, so it bails out on its next send
         assert!(tx.send(ChatEvent::Done { usage: None }).is_err());
+    }
+
+    #[test]
+    fn edit_and_resend_restores_attached_images() {
+        let mut s = two_msg_state();
+        s.messages[0].images = vec!["data:image/png;base64,AAAA".into()];
+        s.messages[0].image_names = vec!["shot.png".into()];
+
+        s.edit_and_resend(0);
+
+        assert!(s.messages.is_empty());
+        assert_eq!(s.input, "hello");
+        assert_eq!(
+            s.pending_images,
+            vec![(
+                "shot.png".to_string(),
+                "data:image/png;base64,AAAA".to_string()
+            )]
+        );
     }
 
     #[test]

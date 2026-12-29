@@ -4,8 +4,13 @@
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use sysinfo::{Disks, System, MINIMUM_CPU_UPDATE_INTERVAL};
+
+/// Upper bound on one `nvidia-smi` query. The monitor thread runs this every
+/// ~2 s; a wedged driver query must not freeze the whole sampler (or the
+/// System tab behind it).
+const NVIDIA_QUERY_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Clone, Default)]
 pub struct GpuInfo {
@@ -125,15 +130,44 @@ fn query_nvidia_gpus() -> (Vec<GpuInfo>, Option<String>) {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let out = match cmd.output() {
-        Ok(o) if o.status.success() => o,
-        Ok(_) => return (Vec::new(), Some("nvidia-smi returned an error".into())),
+    let mut child = match cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+        Ok(child) => child,
         Err(_) => {
             return (
                 Vec::new(),
-                Some("nvidia-smi not found — NVIDIA driver not installed?".into()),
+                Some("nvidia-smi not found - NVIDIA driver not installed?".into()),
             )
         }
+    };
+    // Poll instead of blocking forever: a stuck driver call is killed at the
+    // deadline so the 2-second sampling loop keeps running.
+    let deadline = Instant::now() + NVIDIA_QUERY_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return (
+                    Vec::new(),
+                    Some(format!(
+                        "nvidia-smi timed out after {} ms",
+                        NVIDIA_QUERY_TIMEOUT.as_millis()
+                    )),
+                );
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(25)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return (Vec::new(), Some(format!("nvidia-smi failed: {e}")));
+            }
+        }
+    };
+    let out = match child.wait_with_output() {
+        Ok(o) if status.success() && o.status.success() => o,
+        Ok(_) => return (Vec::new(), Some("nvidia-smi returned an error".into())),
+        Err(e) => return (Vec::new(), Some(format!("nvidia-smi output failed: {e}"))),
     };
     let text = String::from_utf8_lossy(&out.stdout);
     let mut gpus = Vec::new();

@@ -99,6 +99,10 @@ pub struct LogEntry {
     pub time: String,
     pub level: LogLevel,
     pub text: String,
+    /// Lowercase copy of `text`, computed once when the line is recorded so
+    /// the Console tab's text filter never lowercases the whole backlog per
+    /// frame.
+    pub lower: String,
 }
 
 pub struct PreflightIssue {
@@ -111,10 +115,12 @@ fn now_hms() -> String {
 }
 
 fn push_log(logs: &mut Vec<LogEntry>, level: LogLevel, text: impl Into<String>) {
+    let text = text.into();
     logs.push(LogEntry {
         time: now_hms(),
         level,
-        text: text.into(),
+        lower: text.to_lowercase(),
+        text,
     });
 }
 

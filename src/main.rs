@@ -57,10 +57,15 @@ pub(crate) struct BasaltStudioApp {
     pub save_retry_at: Option<Instant>,
     pub applied_scale: f32,
     pub topo_tex: egui::TextureHandle,
+    /// Receives the background-generated backdrop texture once, then `None`.
+    topo_rx: Option<std::sync::mpsc::Receiver<egui::ColorImage>>,
     pub hw: HardwareMonitor,
     pub chat: ChatState,
     pub modal: Option<ConfirmAction>,
     pub renaming_profile: Option<(usize, String)>,
+    /// Profile id whose rename field should grab focus and select all on its
+    /// next frame (set when the pencil button opens the editor).
+    pub rename_focus_pending: Option<u64>,
     pub model_filter: String,
     pub model_sort: String,
 }
@@ -68,24 +73,37 @@ pub(crate) struct BasaltStudioApp {
 impl BasaltStudioApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply_theme(&cc.egui_ctx);
-        // signature topographic backdrop of the Basalt console, generated once
+        // Signature topographic backdrop of the Basalt console. Generating
+        // the 1600x1000 image is CPU-heavy, so paint a flat placeholder first
+        // and swap in the real texture when the background worker finishes.
         let topo_tex = cc.egui_ctx.load_texture(
             "basalt_topo",
-            topo::topo_image(1600, 1000),
+            egui::ColorImage::new([1, 1], vec![theme::BG_ROOT]),
             egui::TextureOptions::LINEAR,
         );
+        let (topo_tx, topo_rx) = std::sync::mpsc::channel();
+        {
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                let img = topo::topo_image(1600, 1000);
+                if topo_tx.send(img).is_ok() {
+                    ctx.request_repaint();
+                }
+            });
+        }
         let (store, load_warning) = AppStore::load();
         let scale = store.settings.ui_scale.clamp(0.8, 1.6);
         cc.egui_ctx.set_pixels_per_point(scale);
         let models = scan_models_dir(&store.models_dir);
         let mut pm = ProcessManager::new();
         pm.log_limit = store.settings.log_limit.max(500);
+        let ready_msg =
+            "[Basalt Studio] Ready. Select your Basalt folder and .basalt model in Dashboard.";
         let logs = vec![LogEntry {
             time: chrono::Local::now().format("%H:%M:%S").to_string(),
             level: LogLevel::Studio,
-            text:
-                "[Basalt Studio] Ready. Select your Basalt folder and .basalt model in Dashboard."
-                    .into(),
+            lower: ready_msg.to_lowercase(),
+            text: ready_msg.into(),
         }];
         let mut app = Self {
             store,
@@ -104,18 +122,22 @@ impl BasaltStudioApp {
             save_retry_at: None,
             applied_scale: scale,
             topo_tex,
+            topo_rx: Some(topo_rx),
             hw: HardwareMonitor::new(),
             chat: ChatState::default(),
             modal: None,
             renaming_profile: None,
+            rename_focus_pending: None,
             model_filter: String::new(),
             model_sort: "name".to_string(),
         };
         if let Some(warning) = load_warning {
+            let text = format!("[Basalt Studio] {warning}");
             app.logs.push(LogEntry {
                 time: chrono::Local::now().format("%H:%M:%S").to_string(),
                 level: LogLevel::Warn,
-                text: format!("[Basalt Studio] {warning}"),
+                lower: text.to_lowercase(),
+                text,
             });
             app.push_toast(ToastKind::Error, warning);
         }
@@ -228,13 +250,14 @@ impl BasaltStudioApp {
                     let name = self.store.profiles[pos].name.clone();
                     self.store.profiles.remove(pos);
                     self.renaming_profile = None;
+                    self.rename_focus_pending = None;
                     self.save_store();
                     self.toast(format!("Preset deleted: {name}"));
                 }
             }
             ConfirmAction::ClearChat => {
                 self.chat.stop();
-                self.chat.messages.clear();
+                self.chat.clear_history();
                 self.chat.stats = Default::default();
                 self.chat.started = None;
                 self.toast("Conversation cleared.");
@@ -285,6 +308,17 @@ impl eframe::App for BasaltStudioApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // ---- background pumps -------------------------------------------------
+        if let Some(rx) = &self.topo_rx {
+            match rx.try_recv() {
+                Ok(img) => {
+                    self.topo_tex =
+                        ctx.load_texture("basalt_topo", img, egui::TextureOptions::LINEAR);
+                    self.topo_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.topo_rx = None,
+            }
+        }
         self.pm.poll_events(&mut self.logs);
         self.chat.poll();
         self.hw.poll();
