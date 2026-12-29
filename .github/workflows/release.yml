@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: test + release build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+          - os: macos-latest
+            platform: macos
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked --all-targets
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Package asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          mkdir -p dist
+          case "${RUNNER_OS}" in
+            Windows)
+              asset="Basalt-studio-windows-x64-${tag}.exe"
+              cp target/release/basalt-studio.exe "dist/${asset}"
+              ;;
+            macOS)
+              arch="$(uname -m)"
+              asset="Basalt-studio-macos-${arch}-${tag}"
+              cp target/release/basalt-studio "dist/${asset}"
+              chmod +x "dist/${asset}"
+              ;;
+            *)
+              echo "Unsupported runner: ${RUNNER_OS}" >&2
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum Basalt-studio-* > "../basalt-studio-${GITHUB_REF_NAME}.sha256"
+          cat "../basalt-studio-${GITHUB_REF_NAME}.sha256"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Basalt-studio-*
+            basalt-studio-${{ github.ref_name }}.sha256
+          generate_release_notes: true

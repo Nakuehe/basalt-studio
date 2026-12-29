@@ -1455,6 +1455,35 @@ mod tests {
     }
 
     #[test]
+    fn load_missing_creates_parent_directories() {
+        let dir = test_dir("nested-parent").join("nested").join("deeper");
+        let path = dir.join("store.json");
+        let (store, warning) = AppStore::load_with_report(&path);
+        assert!(warning.is_none(), "{warning:?}");
+        assert!(path.is_file(), "defaults should be saved at {path:?}");
+        assert_eq!(
+            AppStore::load_from(&path).active_config.port,
+            store.active_config.port
+        );
+        fs::remove_dir_all(dir.parent().unwrap().parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn export_basalt_json_never_includes_the_api_key() {
+        let mut cfg = BasaltConfig::default_generic();
+        cfg.api_key = "sk-json-secret".into();
+        cfg.api_key_file = "/tmp/key.txt".into();
+        let json = cfg.export_basalt_json();
+        assert!(!json.contains("sk-json-secret"));
+        assert!(!json.contains("api-key"));
+        assert!(!json.contains("api_key"));
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["version"], 2);
+        assert_eq!(v["server"]["host"], "127.0.0.1");
+        assert_eq!(v["models"][0]["max-context"], cfg.max_context);
+    }
+
+    #[test]
     fn load_non_utf8_leaves_file_untouched_and_warns() {
         let dir = test_dir("nonutf8");
         let path = dir.join("store.json");

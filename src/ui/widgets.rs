@@ -589,4 +589,37 @@ mod tests {
         // Sanity check: the same press reaches the widget when no modal is open.
         assert!(press_reaches(widget_rect, &[], widget_rect.center()));
     }
+
+    fn confirm_result_for_key(key: egui::Key) -> ConfirmResult {
+        let ctx = Context::default();
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+            ..Default::default()
+        };
+        input.events.push(Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+        let mut result = ConfirmResult::Open;
+        let output = ctx.run_ui(input, |_ui| {
+            result = render_confirm(&ctx, &ConfirmAction::ClearChat, "Clear everything?");
+        });
+        output.drop_without_applying_deltas();
+        result
+    }
+
+    #[test]
+    fn confirm_dialog_handles_enter_and_escape() {
+        assert_eq!(
+            confirm_result_for_key(egui::Key::Enter),
+            ConfirmResult::Confirmed
+        );
+        assert_eq!(
+            confirm_result_for_key(egui::Key::Escape),
+            ConfirmResult::Cancelled
+        );
+    }
 }
